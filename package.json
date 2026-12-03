@@ -1,0 +1,69 @@
+{
+  "name": "openaccess-studio",
+  "version": "1.0.0",
+  "description": "OpenAccess Studio - Independent Microsoft Access alternative built with Electron, React, TypeScript, and SQLite",
+  "main": "electron/main.cjs",
+  "type": "module",
+  "scripts": {
+    "dev:vite": "vite",
+    "build": "tsc && vite build",
+    "start": "npm run build && electron .",
+    "test": "vitest run",
+    "build:win": "electron-builder --win",
+    "build:store": "electron-builder --win appx",
+    "build:linux": "electron-builder --linux"
+  },
+  "build": {
+    "appId": "com.captainsamay.openaccessstudio",
+    "productName": "OpenAccess Studio",
+    "directories": {
+      "output": "release"
+    },
+    "publish": {
+      "provider": "github",
+      "owner": "YOUR_GITHUB_USERNAME",
+      "repo": "openaccess-studio"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "engine/**/*",
+      "public/**/*"
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "appx"
+      ],
+      "icon": "public/app-icon.png"
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "icon": "public/app-icon.png",
+      "category": "Office"
+    }
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11",
+    "lucide-react": "^0.511.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "xlsx": "^0.18.5"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^4.5.0",
+    "electron": "^36.9.5",
+    "electron-builder": "^26.18.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.3"
+  },
+  "allowScripts": {
+    "electron@36.9.5": true
+  }
+}

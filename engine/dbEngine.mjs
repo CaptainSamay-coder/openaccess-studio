@@ -1,0 +1,478 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import * as XLSX from 'xlsx';
+
+/**
+ * Maps Access field types to SQLite column types + metadata.
+ */
+export const ACCESS_FIELD_TYPES = {
+  'Short Text': 'TEXT',
+  'Long Text': 'TEXT',
+  Number: 'REAL',
+  'Large Number': 'INTEGER',
+  'Date/Time': 'TEXT',
+  Currency: 'REAL',
+  AutoNumber: 'INTEGER',
+  'Yes/No': 'INTEGER',
+  Hyperlink: 'TEXT',
+  Attachment: 'TEXT',
+  Calculated: 'TEXT'
+};
+
+export class OpenAccessEngine {
+  constructor() {
+    this.db = null;
+    this.dbPath = null;
+  }
+
+  _ensureOpen() {
+    if (!this.db) throw new Error('No database is currently open.');
+  }
+
+  _quoteIdent(name) {
+    if (!/^[A-Za-z_][A-Za-z0-9_ ]*$/.test(name)) {
+      throw new Error(`Invalid identifier: "${name}"`);
+    }
+    return `"${name.replace(/"/g, '""')}"`;
+  }
+
+  createDatabase(filePath) {
+    this.closeDatabase();
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+    this.db = new DatabaseSync(filePath);
+    this.dbPath = filePath;
+    this._initSystemTables();
+    return this.getDatabaseInfo();
+  }
+
+  openDatabase(filePath) {
+    if (!fs.existsSync(filePath)) throw new Error(`Database file not found: ${filePath}`);
+    this.closeDatabase();
+    this.db = new DatabaseSync(filePath);
+    this.dbPath = filePath;
+    this._initSystemTables();
+    return this.getDatabaseInfo();
+  }
+
+  closeDatabase() {
+    if (this.db) {
+      this.db.close();
+      this.db = null;
+      this.dbPath = null;
+    }
+  }
+
+  _initSystemTables() {
+    this.db.exec(`
+      PRAGMA foreign_keys = ON;
+      CREATE TABLE IF NOT EXISTS _oa_objects (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        kind TEXT NOT NULL,
+        name TEXT NOT NULL,
+        definition TEXT NOT NULL,
+        group_name TEXT NOT NULL DEFAULT 'Default',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(kind, name)
+      );
+      CREATE TABLE IF NOT EXISTS _oa_field_meta (
+        table_name TEXT NOT NULL,
+        field_name TEXT NOT NULL,
+        access_type TEXT NOT NULL,
+        field_size INTEGER,
+        required INTEGER NOT NULL DEFAULT 0,
+        default_value TEXT,
+        validation_rule TEXT,
+        description TEXT,
+        is_primary INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (table_name, field_name)
+      );
+      CREATE TABLE IF NOT EXISTS _oa_relationships (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        from_table TEXT NOT NULL,
+        from_field TEXT NOT NULL,
+        to_table TEXT NOT NULL,
+        to_field TEXT NOT NULL,
+        enforce_ri INTEGER NOT NULL DEFAULT 1
+      );
+      CREATE TABLE IF NOT EXISTS _oa_users (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        username TEXT UNIQUE NOT NULL,
+        password_hash TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'user',
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS _oa_reviews (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        author_email TEXT NOT NULL,
+        rating INTEGER NOT NULL,
+        comment TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+    `);
+  }
+
+  _hashPassword(password) {
+    const salt = crypto.randomBytes(16).toString('hex');
+    const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+    return `${salt}:${derived}`;
+  }
+
+  _verifyPassword(password, stored) {
+    const [salt, key] = stored.split(':');
+    if (!salt || !key) return false;
+    const derived = crypto.scryptSync(password, salt, 64);
+    return crypto.timingSafeEqual(Buffer.from(key, 'hex'), derived);
+  }
+
+  createUser(username, password, role = 'user') {
+    this._ensureOpen();
+    if (!username || !password) throw new Error('Username and password are required.');
+    const hash = this._hashPassword(password);
+    this.db.prepare('INSERT INTO _oa_users (username, password_hash, role, created_at) VALUES (?, ?, ?, ?)')
+      .run(username.trim(), hash, role, new Date().toISOString());
+    return this.listUsers();
+  }
+
+  authenticateUser(username, password) {
+    this._ensureOpen();
+    const user = this.db.prepare('SELECT * FROM _oa_users WHERE username = ?').get(username.trim());
+    if (!user || !this._verifyPassword(password, user.password_hash)) {
+      throw new Error('Invalid username or password.');
+    }
+    return { id: user.id, username: user.username, role: user.role };
+  }
+
+  changePassword(username, newPassword) {
+    this._ensureOpen();
+    const hash = this._hashPassword(newPassword);
+    this.db.prepare('UPDATE _oa_users SET password_hash = ? WHERE username = ?').run(hash, username);
+    return true;
+  }
+
+  listUsers() {
+    this._ensureOpen();
+    return this.db.prepare('SELECT id, username, role, created_at FROM _oa_users ORDER BY id').all();
+  }
+
+  deleteUser(id) {
+    this._ensureOpen();
+    this.db.prepare('DELETE FROM _oa_users WHERE id = ?').run(id);
+    return this.listUsers();
+  }
+
+  addReview(authorEmail, rating, comment) {
+    this._ensureOpen();
+    if (!authorEmail || !comment) throw new Error('Email and review comment are required.');
+    this.db.prepare('INSERT INTO _oa_reviews (author_email, rating, comment, created_at) VALUES (?, ?, ?, ?)')
+      .run(authorEmail.trim(), Number(rating) || 5, comment.trim(), new Date().toISOString());
+    return this.listReviews();
+  }
+
+  listReviews() {
+    this._ensureOpen();
+    return this.db.prepare('SELECT * FROM _oa_reviews ORDER BY id DESC').all();
+  }
+
+  getDatabaseInfo() {
+    this._ensureOpen();
+    const stats = fs.statSync(this.dbPath);
+    return {
+      path: this.dbPath,
+      name: path.basename(this.dbPath),
+      sizeBytes: stats.size,
+      tables: this.listTables(),
+      objects: this.listObjects()
+    };
+  }
+
+  listTables() {
+    this._ensureOpen();
+    return this.db
+      .prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE '_oa_%' AND name NOT LIKE 'sqlite_%' ORDER BY name`)
+      .all()
+      .map((r) => r.name);
+  }
+
+  createTable(tableName, fields) {
+    this._ensureOpen();
+    if (!Array.isArray(fields) || fields.length === 0) {
+      throw new Error('At least one field is required.');
+    }
+    const cols = fields.map((f) => {
+      const sqlType = ACCESS_FIELD_TYPES[f.accessType] || 'TEXT';
+      const parts = [this._quoteIdent(f.name), sqlType];
+      if (f.isPrimary && f.accessType === 'AutoNumber') {
+        parts.push('PRIMARY KEY AUTOINCREMENT');
+      } else if (f.isPrimary) {
+        parts.push('PRIMARY KEY');
+      }
+      if (f.required && !f.isPrimary) parts.push('NOT NULL');
+      if (f.defaultValue !== undefined && f.defaultValue !== '') {
+        parts.push(`DEFAULT '${String(f.defaultValue).replace(/'/g, "''")}'`);
+      }
+      return parts.join(' ');
+    });
+    this.db.exec(`CREATE TABLE ${this._quoteIdent(tableName)} (${cols.join(', ')});`);
+    const insMeta = this.db.prepare(`
+      INSERT OR REPLACE INTO _oa_field_meta
+      (table_name, field_name, access_type, field_size, required, default_value, validation_rule, description, is_primary)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const f of fields) {
+      insMeta.run(
+        tableName,
+        f.name,
+        f.accessType || 'Short Text',
+        f.fieldSize || null,
+        f.required ? 1 : 0,
+        f.defaultValue ?? null,
+        f.validationRule ?? null,
+        f.description ?? null,
+        f.isPrimary ? 1 : 0
+      );
+    }
+    return this.getTableSchema(tableName);
+  }
+
+  getTableSchema(tableName) {
+    this._ensureOpen();
+    const pragma = this.db.prepare(`PRAGMA table_info(${this._quoteIdent(tableName)})`).all();
+    const metaRows = this.db.prepare(`SELECT * FROM _oa_field_meta WHERE table_name = ?`).all(tableName);
+    const metaMap = new Map(metaRows.map((m) => [m.field_name, m]));
+    return pragma.map((col) => {
+      const m = metaMap.get(col.name);
+      return {
+        name: col.name,
+        sqlType: col.type,
+        accessType: m?.access_type || (col.type === 'INTEGER' ? 'Number' : 'Short Text'),
+        fieldSize: m?.field_size || null,
+        required: Boolean(m?.required ?? col.notnull),
+        defaultValue: m?.default_value ?? col.dflt_value ?? '',
+        validationRule: m?.validation_rule ?? '',
+        description: m?.description ?? '',
+        isPrimary: Boolean(m?.is_primary ?? col.pk)
+      };
+    });
+  }
+
+  dropTable(tableName) {
+    this._ensureOpen();
+    this.db.exec(`DROP TABLE IF EXISTS ${this._quoteIdent(tableName)};`);
+    this.db.prepare(`DELETE FROM _oa_field_meta WHERE table_name = ?`).run(tableName);
+  }
+
+  renameTable(oldName, newName) {
+    this._ensureOpen();
+    this.db.exec(`ALTER TABLE ${this._quoteIdent(oldName)} RENAME TO ${this._quoteIdent(newName)};`);
+    this.db.prepare(`UPDATE _oa_field_meta SET table_name = ? WHERE table_name = ?`).run(newName, oldName);
+  }
+
+  getRows(tableName, limit = 500) {
+    this._ensureOpen();
+    const rows = this.db.prepare(`SELECT rowid AS _rowid_, * FROM ${this._quoteIdent(tableName)} LIMIT ?`).all(limit);
+    return rows;
+  }
+
+  insertRow(tableName, row) {
+    this._ensureOpen();
+    const keys = Object.keys(row).filter((k) => k !== '_rowid_');
+    if (keys.length === 0) {
+      const res = this.db.prepare(`INSERT INTO ${this._quoteIdent(tableName)} DEFAULT VALUES`).run();
+      return { lastInsertRowid: Number(res.lastInsertRowid) };
+    }
+    const cols = keys.map((k) => this._quoteIdent(k)).join(', ');
+    const placeholders = keys.map(() => '?').join(', ');
+    const vals = keys.map((k) => row[k]);
+    const res = this.db.prepare(`INSERT INTO ${this._quoteIdent(tableName)} (${cols}) VALUES (${placeholders})`).run(...vals);
+    return { lastInsertRowid: Number(res.lastInsertRowid) };
+  }
+
+  updateRow(tableName, rowid, patch) {
+    this._ensureOpen();
+    const keys = Object.keys(patch).filter((k) => k !== '_rowid_');
+    if (keys.length === 0) return { changes: 0 };
+    const sets = keys.map((k) => `${this._quoteIdent(k)} = ?`).join(', ');
+    const vals = [...keys.map((k) => patch[k]), rowid];
+    const res = this.db.prepare(`UPDATE ${this._quoteIdent(tableName)} SET ${sets} WHERE rowid = ?`).run(...vals);
+    return { changes: res.changes };
+  }
+
+  deleteRow(tableName, rowid) {
+    this._ensureOpen();
+    const res = this.db.prepare(`DELETE FROM ${this._quoteIdent(tableName)} WHERE rowid = ?`).run(rowid);
+    return { changes: res.changes };
+  }
+
+  runSql(sql, params = []) {
+    this._ensureOpen();
+    const trimmed = sql.trim();
+    const isRead = /^(SELECT|PRAGMA|WITH|EXPLAIN)\b/i.test(trimmed);
+    if (isRead) {
+      const rows = this.db.prepare(trimmed).all(...params);
+      const columns = rows.length > 0 ? Object.keys(rows[0]) : [];
+      return { kind: 'rows', columns, rows };
+    }
+    const res = this.db.prepare(trimmed).run(...params);
+    return { kind: 'exec', changes: res.changes, lastInsertRowid: Number(res.lastInsertRowid || 0) };
+  }
+
+  saveObject(kind, name, definition, groupName = 'Default') {
+    this._ensureOpen();
+    const now = new Date().toISOString();
+    this.db.prepare(`
+      INSERT INTO _oa_objects (kind, name, definition, group_name, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(kind, name) DO UPDATE SET definition = excluded.definition, group_name = excluded.group_name, updated_at = excluded.updated_at
+    `).run(kind, name, JSON.stringify(definition), groupName, now, now);
+    return { kind, name, groupName, updatedAt: now };
+  }
+
+  listObjects() {
+    this._ensureOpen();
+    return this.db
+      .prepare(`SELECT kind, name, definition, group_name, created_at, updated_at FROM _oa_objects ORDER BY kind, name`)
+      .all()
+      .map((r) => ({ ...r, definition: JSON.parse(r.definition) }));
+  }
+
+  deleteObject(kind, name) {
+    this._ensureOpen();
+    this.db.prepare(`DELETE FROM _oa_objects WHERE kind = ? AND name = ?`).run(kind, name);
+  }
+
+  addRelationship(fromTable, fromField, toTable, toField, enforceRi = true) {
+    this._ensureOpen();
+    this.db.prepare(`
+      INSERT INTO _oa_relationships (from_table, from_field, to_table, to_field, enforce_ri)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(fromTable, fromField, toTable, toField, enforceRi ? 1 : 0);
+    return this.listRelationships();
+  }
+
+  listRelationships() {
+    this._ensureOpen();
+    return this.db.prepare(`SELECT * FROM _oa_relationships ORDER BY id`).all();
+  }
+
+  deleteRelationship(id) {
+    this._ensureOpen();
+    this.db.prepare(`DELETE FROM _oa_relationships WHERE id = ?`).run(id);
+    return this.listRelationships();
+  }
+
+  compactAndRepair() {
+    this._ensureOpen();
+    this.db.exec('VACUUM;');
+    const check = this.db.prepare('PRAGMA integrity_check;').get();
+    return { ok: check.integrity_check === 'ok', detail: check.integrity_check };
+  }
+
+  backupDatabase(destPath) {
+    this._ensureOpen();
+    fs.mkdirSync(path.dirname(destPath), { recursive: true });
+    fs.copyFileSync(this.dbPath, destPath);
+    return { backupPath: destPath, sizeBytes: fs.statSync(destPath).size };
+  }
+
+  exportCsv(tableName) {
+    this._ensureOpen();
+    const rows = this.db.prepare(`SELECT * FROM ${this._quoteIdent(tableName)}`).all();
+    if (rows.length === 0) return '';
+    const cols = Object.keys(rows[0]);
+    const esc = (v) => {
+      const s = v === null || v === undefined ? '' : String(v);
+      return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    return [cols.join(','), ...rows.map((r) => cols.map((c) => esc(r[c])).join(','))].join('\n');
+  }
+
+  importCsv(tableName, csvText) {
+    this._ensureOpen();
+    const lines = csvText.trim().split(/\r?\n/).filter(Boolean);
+    if (lines.length < 1) throw new Error('CSV is empty');
+    const headers = lines[0].split(',').map((h) => h.trim().replace(/^"|"$/g, ''));
+    if (!this.listTables().includes(tableName)) {
+      this.createTable(
+        tableName,
+        headers.map((h) => ({ name: h, accessType: 'Short Text' }))
+      );
+    }
+    let inserted = 0;
+    for (let i = 1; i < lines.length; i++) {
+      const vals = lines[i].split(',').map((v) => v.trim().replace(/^"|"$/g, ''));
+      const row = {};
+      headers.forEach((h, idx) => {
+        row[h] = vals[idx] ?? '';
+      });
+      this.insertRow(tableName, row);
+      inserted++;
+    }
+    return { tableName, inserted };
+  }
+
+  exportJson(tableName) {
+    this._ensureOpen();
+    const rows = this.db.prepare(`SELECT * FROM ${this._quoteIdent(tableName)}`).all();
+    return JSON.stringify(rows, null, 2);
+  }
+
+  importJson(tableName, jsonText) {
+    this._ensureOpen();
+    const data = JSON.parse(jsonText);
+    if (!Array.isArray(data) || data.length === 0) {
+      throw new Error('JSON must be a non-empty array of objects.');
+    }
+    const headers = Object.keys(data[0]);
+    if (!this.listTables().includes(tableName)) {
+      this.createTable(
+        tableName,
+        headers.map((h) => ({ name: h, accessType: 'Short Text' }))
+      );
+    }
+    let inserted = 0;
+    for (const item of data) {
+      const row = {};
+      for (const h of headers) row[h] = item[h] ?? '';
+      this.insertRow(tableName, row);
+      inserted++;
+    }
+    return { tableName, inserted };
+  }
+
+  exportExcel(tableName) {
+    this._ensureOpen();
+    const rows = this.db.prepare(`SELECT * FROM ${this._quoteIdent(tableName)}`).all();
+    const ws = XLSX.utils.json_to_sheet(rows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, tableName.slice(0, 31));
+    return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+  }
+
+  importExcel(tableName, buffer) {
+    this._ensureOpen();
+    const wb = XLSX.read(buffer, { type: 'buffer' });
+    const firstSheet = wb.SheetNames[0];
+    if (!firstSheet) throw new Error('Excel workbook has no sheets.');
+    const data = XLSX.utils.sheet_to_json(wb.Sheets[firstSheet]);
+    if (!Array.isArray(data) || data.length === 0) throw new Error('Excel sheet is empty.');
+    const headers = Object.keys(data[0]);
+    if (!this.listTables().includes(tableName)) {
+      this.createTable(
+        tableName,
+        headers.map((h) => ({ name: h, accessType: 'Short Text' }))
+      );
+    }
+    let inserted = 0;
+    for (const item of data) {
+      const row = {};
+      for (const h of headers) row[h] = item[h] ?? '';
+      this.insertRow(tableName, row);
+      inserted++;
+    }
+    return { tableName, inserted };
+  }
+}

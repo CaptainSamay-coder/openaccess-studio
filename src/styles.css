@@ -1,0 +1,65 @@
+:root {
+  --accent: #a4373a;
+  --accent-hover: #8a2c2f;
+  --bg: #f3f2f1;
+  --surface: #ffffff;
+  --surface-alt: #faf9f8;
+  --border: #e1dfdd;
+  --text: #201f1e;
+  --muted: #605e5c;
+}
+
+[data-theme='dark'] {
+  --accent: #c94f52;
+  --accent-hover: #df6467;
+  --bg: #1b1a19;
+  --surface: #252423;
+  --surface-alt: #2d2c2b;
+  --border: #3b3a39;
+  --text: #f3f2f1;
+  --muted: #a19f9d;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; font-family: 'Segoe UI', system-ui, sans-serif; background: var(--bg); color: var(--text); font-size: 13px; overflow: hidden; }
+button { font-family: inherit; cursor: pointer; }
+input, select, textarea { font-family: inherit; font-size: 13px; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 4px 8px; }
+
+.app-shell { display: flex; flex-direction: column; height: 100vh; }
+.titlebar { background: var(--accent); color: #fff; padding: 6px 14px; display: flex; align-items: center; justify-content: space-between; font-weight: 600; }
+.ribbon-tabs { background: var(--surface); border-bottom: 1px solid var(--border); display: flex; gap: 2px; padding: 0 10px; }
+.ribbon-tab { background: transparent; border: none; padding: 7px 14px; color: var(--text); border-bottom: 2px solid transparent; font-weight: 500; }
+.ribbon-tab.active { border-bottom-color: var(--accent); color: var(--accent); font-weight: 600; }
+.ribbon-bar { background: var(--surface-alt); border-bottom: 1px solid var(--border); padding: 8px 12px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; min-height: 54px; }
+.ribbon-btn { display: inline-flex; flex-direction: column; align-items: center; gap: 3px; background: transparent; border: 1px solid transparent; border-radius: 4px; padding: 5px 10px; color: var(--text); font-size: 11px; }
+.ribbon-btn:hover:not(:disabled) { background: var(--surface); border-color: var(--border); }
+.ribbon-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.ribbon-sep { width: 1px; height: 34px; background: var(--border); margin: 0 4px; }
+
+.workspace { display: flex; flex: 1; overflow: hidden; }
+.nav-pane { width: 250px; background: var(--surface); border-right: 1px solid var(--border); display: flex; flex-direction: column; }
+.nav-header { padding: 8px 10px; font-weight: 600; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; }
+.nav-search { padding: 6px 8px; border-bottom: 1px solid var(--border); }
+.nav-search input { width: 100%; }
+.nav-list { flex: 1; overflow-y: auto; padding: 6px; }
+.nav-group-title { font-weight: 600; padding: 5px 6px; cursor: pointer; display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+.nav-item { padding: 5px 10px 5px 22px; border-radius: 4px; cursor: pointer; display: flex; align-items: center; justify-content: space-between; }
+.nav-item:hover { background: var(--surface-alt); }
+
+.main-pane { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+.doc-tabs { background: var(--surface-alt); border-bottom: 1px solid var(--border); display: flex; overflow-x: auto; }
+.doc-tab { padding: 7px 12px; border-right: 1px solid var(--border); display: flex; align-items: center; gap: 8px; cursor: pointer; background: transparent; color: var(--text); }
+.doc-tab.active { background: var(--surface); font-weight: 600; border-top: 2px solid var(--accent); }
+.doc-content { flex: 1; overflow: auto; background: var(--surface); padding: 14px; }
+
+.grid-table { width: 100%; border-collapse: collapse; }
+.grid-table th, .grid-table td { border: 1px solid var(--border); padding: 5px 8px; text-align: left; }
+.grid-table th { background: var(--surface-alt); font-weight: 600; }
+.grid-table td input { width: 100%; border: none; background: transparent; padding: 2px 4px; }
+
+.btn-accent { background: var(--accent); color: #fff; border: none; border-radius: 4px; padding: 6px 12px; font-weight: 600; }
+.btn-accent:hover { background: var(--accent-hover); }
+.btn-sec { background: var(--surface-alt); color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 5px 10px; }
+
+.statusbar { background: var(--surface-alt); border-top: 1px solid var(--border); padding: 4px 12px; display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); }
+.welcome { max-width: 720px; margin: 40px auto; padding: 28px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-alt); }

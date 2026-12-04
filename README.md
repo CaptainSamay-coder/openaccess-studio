@@ -33,3 +33,16 @@ npm start
 ```powershell
 npm test
 ```
+
+## Linux Installation & Running
+1. Download the `.AppImage` or `.deb` from GitHub Releases (or GitHub Actions artifacts).
+2. For **AppImage**:
+   ```bash
+   chmod +x OpenAccess-Studio-*.AppImage
+   ./OpenAccess-Studio-*.AppImage
+   ```
+3. For **Debian/Ubuntu (`.deb`)**:
+   ```bash
+   sudo dpkg -i openaccess-studio_*.deb
+   ```
+4. Or run from source: `./run-openaccess.sh`.

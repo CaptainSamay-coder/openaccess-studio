@@ -15,7 +15,7 @@ jobs:
           node-version: 22
       - run: npm ci
       - run: npm run build
-      - run: npx electron-builder --linux
+      - run: npx electron-builder --linux --publish never
       - uses: actions/upload-artifact@v4
         with:
           name: openaccess-studio-linux

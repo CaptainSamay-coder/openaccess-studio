@@ -1,6 +1,6 @@
 {
   "name": "openaccess-studio",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "OpenAccess Studio - Independent Microsoft Access alternative built with Electron, React, TypeScript, and SQLite",
   "main": "electron/main.cjs",
   "type": "module",
@@ -21,7 +21,7 @@
     },
     "publish": {
       "provider": "github",
-      "owner": "YOUR_GITHUB_USERNAME",
+      "owner": "CaptainSamay-coder",
       "repo": "openaccess-studio"
     },
     "files": [

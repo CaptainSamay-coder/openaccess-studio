@@ -33,6 +33,9 @@ export default function App() {
   const [adminCooldown, setAdminCooldown] = useState<number>(0);
   const [adminUsers, setAdminUsers] = useState<any[]>([]);
   const [adminReviews, setAdminReviews] = useState<any[]>([]);
+  const [queryWizardOpen, setQueryWizardOpen] = useState<boolean>(false);
+  const [sbUrl, setSbUrl] = useState<string>(() => localStorage.getItem('oa_sb_url') || '');
+  const [sbKey, setSbKey] = useState<string>(() => localStorage.getItem('oa_sb_key') || '');
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -213,6 +216,7 @@ export default function App() {
         {ribbonTab === 'Create' && (
           <>
             <button className="ribbon-btn" disabled={!dbInfo} onClick={handleNewTable}><Table2 size={16} />Table</button>
+            <button className="ribbon-btn" disabled={!dbInfo} onClick={() => setQueryWizardOpen(true)}><Search size={16} />Query Wizard</button>
             <button className="ribbon-btn" disabled={!dbInfo} onClick={() => handleNewObject('query', 'Query', { sql: 'SELECT 1 AS Result;' })}><Search size={16} />Query Design</button>
             <button className="ribbon-btn" disabled={!dbInfo} onClick={() => handleNewObject('form', 'Form', { tableName: dbInfo?.tables[0] || '', controls: [] })}><LayoutTemplate size={16} />Form Design</button>
             <button className="ribbon-btn" disabled={!dbInfo} onClick={() => handleNewObject('report', 'Report', { tableName: dbInfo?.tables[0] || '', title: 'Report' })}><FileText size={16} />Report Design</button>
@@ -287,6 +291,22 @@ export default function App() {
                   if (dbInfo) {
                     setAdminUsers(await window.openAccess.listUsers());
                     setAdminReviews(await window.openAccess.listReviews());
+                  }
+                  if (sbUrl && sbKey) {
+                    try {
+                      const [uRes, rRes] = await Promise.all([
+                        fetch(`${sbUrl}/rest/v1/oa_users?select=*&order=id.desc`, { headers: { apikey: sbKey, Authorization: `Bearer ${sbKey}` } }),
+                        fetch(`${sbUrl}/rest/v1/oa_reviews?select=*&order=id.desc`, { headers: { apikey: sbKey, Authorization: `Bearer ${sbKey}` } })
+                      ]);
+                      if (uRes.ok) {
+                        const cloudUsers = await uRes.json();
+                        setAdminUsers((prev) => [...cloudUsers.map((u: any) => ({ ...u, username: `${u.email} (Cloud)` })), ...prev]);
+                      }
+                      if (rRes.ok) {
+                        const cloudReviews = await rRes.json();
+                        setAdminReviews((prev) => [...cloudReviews.map((r: any) => ({ ...r, author_email: `${r.author_email} (Cloud)` })), ...prev]);
+                      }
+                    } catch {}
                   }
                 } else {
                   setAdminError('Incorrect admin passcode. Wait 3s...');
@@ -523,6 +543,75 @@ export default function App() {
       {changePwModal && currentUser && (
         <ChangePasswordModal email={currentUser.email} onClose={() => setChangePwModal(false)} onChanged={() => { setChangePwModal(false); setStatusMsg('Password updated'); }} />
       )}
+      {queryWizardOpen && dbInfo && (
+        <QueryWizardModal
+          dbInfo={dbInfo}
+          onClose={() => setQueryWizardOpen(false)}
+          onCreate={async (qName, qDef) => {
+            await window.openAccess.saveObject('query', qName, qDef);
+            await refreshDb();
+            setQueryWizardOpen(false);
+            openTab({ id: `query:${qName}`, title: qName, type: 'query', name: qName });
+            setStatusMsg(`Created query ${qName} via Query Wizard`);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function QueryWizardModal({ dbInfo, onClose, onCreate }: { dbInfo: DbInfo; onClose: () => void; onCreate: (name: string, def: any) => Promise<void> }) {
+  const [table, setTable] = useState(dbInfo.tables[0] || '');
+  const [cols, setCols] = useState<string[]>([]);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [sortBy, setSortBy] = useState('');
+  const [qName, setQName] = useState(`Query_${dbInfo.objects.filter((o) => o.kind === 'query').length + 1}`);
+
+  useEffect(() => {
+    if (table) {
+      window.openAccess.getTableSchema(table).then((s) => {
+        const names = s.map((f) => f.name);
+        setCols(names);
+        setSelected(names);
+      });
+    }
+  }, [table]);
+
+  return (
+    <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.45)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}>
+      <div style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 8, padding: 22, width: 440 }}>
+        <h3 style={{ margin: '0 0 12px' }}>Simple Query Wizard</h3>
+        <label style={{ display: 'block', marginBottom: 6 }}>1. Select Table:
+          <select style={{ width: '100%', marginTop: 4 }} value={table} onChange={(e) => setTable(e.target.value)}>
+            {dbInfo.tables.map((t) => <option key={t}>{t}</option>)}
+          </select>
+        </label>
+        <div style={{ margin: '10px 0' }}>
+          <div style={{ fontWeight: 600, marginBottom: 4 }}>2. Select Fields:</div>
+          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', maxHeight: 120, overflow: 'auto' }}>
+            {cols.map((c) => (
+              <label key={c}><input type="checkbox" checked={selected.includes(c)} onChange={(e) => setSelected((p) => e.target.checked ? [...p, c] : p.filter((x) => x !== c))} /> {c}</label>
+            ))}
+          </div>
+        </div>
+        <label style={{ display: 'block', marginBottom: 10 }}>3. Sort By (Optional):
+          <select style={{ width: '100%', marginTop: 4 }} value={sortBy} onChange={(e) => setSortBy(e.target.value)}>
+            <option value="">(None)</option>
+            {cols.map((c) => <option key={c}>{c}</option>)}
+          </select>
+        </label>
+        <label style={{ display: 'block', marginBottom: 14 }}>4. Query Name:
+          <input style={{ width: '100%', marginTop: 4 }} value={qName} onChange={(e) => setQName(e.target.value)} />
+        </label>
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+          <button className="btn-sec" onClick={onClose}>Cancel</button>
+          <button className="btn-accent" disabled={!table || !qName.trim()} onClick={() => {
+            const sel = selected.length > 0 ? selected.map((c) => `"${c}"`).join(', ') : '*';
+            const sql = `SELECT ${sel} FROM "${table}"${sortBy ? ` ORDER BY "${sortBy}"` : ''};`;
+            onCreate(qName.trim(), { sql, table, selectedCols: selected, sortBy });
+          }}>Finish</button>
+        </div>
+      </div>
     </div>
   );
 }

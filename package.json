@@ -11,7 +11,7 @@
     "build": "node ./node_modules/typescript/bin/tsc && node ./node_modules/vite/bin/vite.js build",
     "start": "npm run build && node ./scripts/start-electron.mjs",
     "test": "vitest run",
-    "build:win": "node ./node_modules/electron-builder/cli.js --win nsis",
+    "build:win": "node ./node_modules/electron-builder/cli.js --win nsis --publish never",
     "build:store": "node ./node_modules/electron-builder/cli.js --win appx",
     "build:linux": "node ./node_modules/electron-builder/cli.js --linux"
   },

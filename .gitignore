@@ -1,5 +1,8 @@
 node_modules/
 dist/
 release/
+/analysis/
 *.oadb
 .env
+.env.*
+!.env.example

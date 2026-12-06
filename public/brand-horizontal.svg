@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 104" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="10" y1="8" x2="90" y2="96" gradientUnits="userSpaceOnUse"><stop stop-color="#172B51"/><stop offset="1" stop-color="#09172F"/></linearGradient>
+    <linearGradient id="blue" x1="24" y1="24" x2="78" y2="80" gradientUnits="userSpaceOnUse"><stop stop-color="#65B5FF"/><stop offset="1" stop-color="#2465D8"/></linearGradient>
+  </defs>
+  <rect x="5" y="5" width="94" height="94" rx="25" fill="url(#bg)"/>
+  <path d="m26 34 26-15 27 15v36L52 85 26 70V34Z" stroke="#A9D7FF" stroke-width="3.5" stroke-linejoin="round"/>
+  <path d="m26 34 26 15 27-15M52 49v36" stroke="url(#blue)" stroke-width="4.3" stroke-linejoin="round"/>
+  <path d="m36 39 16-9 17 9-17 10-16-10Z" fill="url(#blue)" stroke="#D8EEFF" stroke-width="2" stroke-linejoin="round"/>
+  <text x="123" y="51" fill="#142544" font-family="Segoe UI,Arial,sans-serif" font-size="36" font-weight="700" letter-spacing="1.2">OPENACCESS</text>
+  <text x="126" y="79" fill="#41618E" font-family="Segoe UI,Arial,sans-serif" font-size="17" font-weight="600" letter-spacing="6">STUDIO</text>
+  <path d="M123 88h188" stroke="#4C83D6" stroke-width="2" stroke-linecap="round"/>
+</svg>

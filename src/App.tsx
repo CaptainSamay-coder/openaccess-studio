@@ -1,23 +1,35 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Database, FolderOpen, Plus, Save, Trash2, RefreshCw, Table2, FileCode2,
   LayoutTemplate, FileText, Play, Moon, Sun, GitBranch, Download, Upload,
-  Wrench, HelpCircle, X, ChevronDown, ChevronRight, Search, Users, Shield, Star, LogIn
+  Wrench, HelpCircle, X, ChevronDown, ChevronLeft, ChevronRight, Search, Users, Shield, Star, LogIn
 } from 'lucide-react';
-import type { DbInfo, ObjectKind, OpenTab } from './types';
+import type { DbInfo, FieldDef, ObjectKind, OpenTab } from './types';
 import { AccessDatasheet } from './components/AccessDatasheet';
 import { AccessTableDesign } from './components/AccessTableDesign';
+import { isSupabaseConfigured, loadCloudAdminUsers, signInCloud, signUpCloud, updateCloudPassword } from './services/supabase';
 
 const BASE_RIBBON_TABS = ['File', 'Home', 'Create', 'External Data', 'Database Tools', 'Admin', 'Help'] as const;
 type RibbonTab = (typeof BASE_RIBBON_TABS)[number] | 'Table Fields';
+type AppUser = { email: string; role: string; accessToken?: string; refreshToken?: string };
+const REVIEW_RECIPIENT_EMAIL = 'captainsamay@gmail.com';
 
 export default function App() {
-  const [theme, setTheme] = useState<'light' | 'dark'>('light');
-  const [ribbonTab, setRibbonTab] = useState<RibbonTab>('Home');
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => localStorage.getItem('oa_theme') === 'dark' ? 'dark' : 'light');
+  const [clockTime, setClockTime] = useState(() => new Date());
+  const [ribbonTab, setRibbonTab] = useState<RibbonTab>('File');
+  const [filePage, setFilePage] = useState<'Home' | 'New' | 'Open' | 'Info'>('Home');
+  const [recentDbs, setRecentDbs] = useState<{ name: string; path: string }[]>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('oa_recent_dbs') || '[]');
+      return Array.isArray(saved) ? saved.filter((item) => typeof item?.name === 'string' && typeof item?.path === 'string').slice(0, 8) : [];
+    } catch { return []; }
+  });
   const [dbInfo, setDbInfo] = useState<DbInfo | null>(null);
   const [tabs, setTabs] = useState<OpenTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const [navSearch, setNavSearch] = useState('');
+  const [navCollapsed, setNavCollapsed] = useState(false);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [statusMsg, setStatusMsg] = useState('Ready');
   const [nameModal, setNameModal] = useState<{ title: string; value: string; onConfirm: (val: string) => Promise<void> } | null>(null);
@@ -25,21 +37,38 @@ export default function App() {
   const [usersModal, setUsersModal] = useState<boolean>(false);
   const [loginModal, setLoginModal] = useState<boolean>(false);
   const [reviewModal, setReviewModal] = useState<boolean>(false);
-  const [currentUser, setCurrentUser] = useState<{ email: string; role: string } | null>(null);
+  const [currentUser, setCurrentUser] = useState<AppUser | null>(null);
   const [changePwModal, setChangePwModal] = useState<boolean>(false);
   const [adminUnlocked, setAdminUnlocked] = useState<boolean>(false);
-  const [adminPassInput, setAdminPassInput] = useState<string>('');
-  const [adminError, setAdminError] = useState<string>('');
-  const [adminCooldown, setAdminCooldown] = useState<number>(0);
   const [adminUsers, setAdminUsers] = useState<any[]>([]);
-  const [adminReviews, setAdminReviews] = useState<any[]>([]);
   const [queryWizardOpen, setQueryWizardOpen] = useState<boolean>(false);
-  const [sbUrl, setSbUrl] = useState<string>(() => localStorage.getItem('oa_sb_url') || '');
-  const [sbKey, setSbKey] = useState<string>(() => localStorage.getItem('oa_sb_key') || '');
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
+    localStorage.setItem('oa_theme', theme);
   }, [theme]);
+
+  useEffect(() => {
+    // Remove the previous prototype's client-side API-key storage; cloud access now uses a publishable key and RLS.
+    localStorage.removeItem('oa_sb_url');
+    localStorage.removeItem('oa_sb_key');
+  }, []);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setClockTime(new Date()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    const onShortcut = (event: KeyboardEvent) => {
+      if (event.key === 'F11') {
+        event.preventDefault();
+        setNavCollapsed((collapsed) => !collapsed);
+      }
+    };
+    window.addEventListener('keydown', onShortcut);
+    return () => window.removeEventListener('keydown', onShortcut);
+  }, []);
 
   // 5-hour (18,000,000 ms) inactivity auto-lock
   useEffect(() => {
@@ -50,7 +79,6 @@ export default function App() {
       timer = setTimeout(() => {
         setCurrentUser(null);
         setAdminUnlocked(false);
-        setAdminPassInput('');
         setStatusMsg('Session locked after 5 hours of inactivity');
       }, 5 * 60 * 60 * 1000);
     };
@@ -64,19 +92,43 @@ export default function App() {
     };
   }, [currentUser, adminUnlocked]);
 
-  const refreshDb = async () => {
+  const refreshDb = useCallback(async () => {
     try {
       const info = await window.openAccess.getDatabaseInfo();
       setDbInfo(info);
     } catch {
       setDbInfo(null);
     }
+  }, []);
+
+  const loadAdminData = useCallback(async () => {
+    const localUsers = dbInfo ? await window.openAccess.listUsers() : [];
+    setAdminUsers(localUsers);
+    let cloudUsers: any[] = [];
+    if (isSupabaseConfigured && currentUser?.accessToken && currentUser.role === 'admin') {
+      const users = await loadCloudAdminUsers(currentUser.accessToken);
+      cloudUsers = users.map((user: any) => ({ ...user, username: `${user.email} (Cloud)`, role: 'user', cloud: true }));
+    }
+    setAdminUsers([...cloudUsers, ...localUsers.map((user: any) => ({ ...user, cloud: false }))]);
+  }, [dbInfo, currentUser]);
+
+  useEffect(() => {
+    if (!adminUnlocked || currentUser?.role !== 'admin') return;
+    void loadAdminData().catch((error: any) => setStatusMsg(`Could not load admin data: ${error.message}`));
+  }, [adminUnlocked, currentUser, loadAdminData]);
+
+  const rememberDatabase = (info: DbInfo) => {
+    setRecentDbs((previous) => {
+      const next = [{ name: info.name, path: info.path }, ...previous.filter((item) => item.path !== info.path)].slice(0, 8);
+      localStorage.setItem('oa_recent_dbs', JSON.stringify(next));
+      return next;
+    });
   };
 
-  const openTab = (tab: OpenTab) => {
+  const openTab = useCallback((tab: OpenTab) => {
     setTabs((prev) => (prev.some((t) => t.id === tab.id) ? prev : [...prev, tab]));
     setActiveTabId(tab.id);
-  };
+  }, []);
 
   const closeTab = (id: string) => {
     setTabs((prev) => {
@@ -90,19 +142,27 @@ export default function App() {
     const info = await window.openAccess.createDatabase();
     if (info) {
       setDbInfo(info);
+      rememberDatabase(info);
       setTabs([]);
       setActiveTabId(null);
+      setRibbonTab('Home');
       setStatusMsg(`Created ${info.name}`);
     }
   };
 
   const handleOpenDb = async () => {
-    const info = await window.openAccess.openDatabase();
-    if (info) {
-      setDbInfo(info);
-      setTabs([]);
-      setActiveTabId(null);
-      setStatusMsg(`Opened ${info.name}`);
+    try {
+      const info = await window.openAccess.openDatabase();
+      if (info) {
+        setDbInfo(info);
+        rememberDatabase(info);
+        setTabs([]);
+        setActiveTabId(null);
+        setRibbonTab('Home');
+        setStatusMsg(`Opened ${info.name}`);
+      }
+    } catch (error: any) {
+      setStatusMsg(`Could not open database: ${error.message}`);
     }
   };
 
@@ -111,7 +171,27 @@ export default function App() {
     setDbInfo(null);
     setTabs([]);
     setActiveTabId(null);
+    setRibbonTab('File');
+    setFilePage('Home');
     setStatusMsg('Database closed');
+  };
+
+  const openRecentDatabase = async (filePath: string) => {
+    try {
+      const info = await window.openAccess.openDatabase(filePath);
+      if (!info) return;
+      setDbInfo(info);
+      rememberDatabase(info);
+      setTabs([]);
+      setActiveTabId(null);
+      setRibbonTab('Home');
+      setStatusMsg(`Opened ${info.name}`);
+    } catch (e: any) {
+      const next = recentDbs.filter((item) => item.path !== filePath);
+      setRecentDbs(next);
+      localStorage.setItem('oa_recent_dbs', JSON.stringify(next));
+      setStatusMsg(`Could not open recent database: ${e.message}`);
+    }
   };
 
   const handleNewTable = () => {
@@ -161,14 +241,17 @@ export default function App() {
     <div className="app-shell">
       <div className="titlebar">
         <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <img src="./app-icon.png" alt="OpenAccess Studio" style={{ height: 22, width: 22, objectFit: 'cover', borderRadius: 4 }} />
+          <button className="quick-access-btn" title="New Database" aria-label="New Database" onClick={handleNewDb}><Plus size={14} /></button>
+          <button className="quick-access-btn" title="Open Database" aria-label="Open Database" onClick={handleOpenDb}><FolderOpen size={14} /></button>
+          <img src="./brand-mark.svg" alt="" style={{ height: 24, width: 24 }} />
           OpenAccess Studio {dbInfo ? `— ${dbInfo.name}` : ''}
         </span>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          {ribbonTab === 'File' && dbInfo && <button className="btn-sec" onClick={() => setRibbonTab('Home')}>← Back to database</button>}
           {currentUser ? (
             <>
               <button className="btn-sec" onClick={() => setChangePwModal(true)}>Change Password</button>
-              <button className="btn-sec" onClick={() => setCurrentUser(null)} title="Sign Out">{currentUser.email} (Sign Out)</button>
+            <button className="btn-sec" onClick={() => { setCurrentUser(null); setAdminUnlocked(false); }} title="Sign Out">{currentUser.email} (Sign Out)</button>
             </>
           ) : (
             <button className="btn-sec" disabled={!dbInfo} onClick={() => setLoginModal(true)}><LogIn size={13} style={{ marginRight: 4, verticalAlign: 'middle' }} />Sign In</button>
@@ -179,15 +262,15 @@ export default function App() {
         </div>
       </div>
 
-      <div className="ribbon-tabs">
+      <div className={`ribbon-tabs ${ribbonTab === 'File' ? 'ribbon-tabs-hidden' : ''}`}>
         {visibleRibbonTabs.map((t) => (
-          <button key={t} className={`ribbon-tab ${ribbonTab === t ? 'active' : ''}`} onClick={() => setRibbonTab(t)}>
+          <button key={t} className={`ribbon-tab ${ribbonTab === t ? 'active' : ''}`} onClick={() => { if (t === 'File') setFilePage('Home'); setRibbonTab(t); }}>
             {t}
           </button>
         ))}
       </div>
 
-      <div className="ribbon-bar">
+      <div className={`ribbon-bar ${ribbonTab === 'File' ? 'ribbon-bar-hidden' : ''}`}>
         {ribbonTab === 'File' && (
           <>
             <button className="ribbon-btn" onClick={handleNewDb}><Plus size={16} />New DB</button>
@@ -203,31 +286,40 @@ export default function App() {
 
         {ribbonTab === 'Home' && (
           <>
-            <button className="ribbon-btn" disabled={!dbInfo} onClick={refreshDb}><RefreshCw size={16} />Refresh</button>
-            <button className="ribbon-btn" disabled={!activeTab || activeTab.type !== 'table-datasheet'} onClick={() => {
-              if (activeTab) openTab({ id: `design:${activeTab.name}`, title: `${activeTab.name} (Design)`, type: 'table-design', name: activeTab.name });
-            }}><Wrench size={16} />Design View</button>
-            <button className="ribbon-btn" disabled={!activeTab || activeTab.type !== 'table-design'} onClick={() => {
-              if (activeTab) openTab({ id: `data:${activeTab.name}`, title: activeTab.name, type: 'table-datasheet', name: activeTab.name });
-            }}><Table2 size={16} />Datasheet View</button>
+            <RibbonGroup label="Records"><button className="ribbon-btn" disabled={!dbInfo} onClick={refreshDb}><RefreshCw size={16} />Refresh</button></RibbonGroup>
+            <RibbonGroup label="Views">
+              <button className="ribbon-btn" disabled={!activeTab || activeTab.type !== 'table-datasheet'} onClick={() => {
+                if (activeTab) openTab({ id: `design:${activeTab.name}`, title: `${activeTab.name} (Design)`, type: 'table-design', name: activeTab.name });
+              }}><Wrench size={16} />Design View</button>
+              <button className="ribbon-btn" disabled={!activeTab || activeTab.type !== 'table-design'} onClick={() => {
+                if (activeTab) openTab({ id: `data:${activeTab.name}`, title: activeTab.name, type: 'table-datasheet', name: activeTab.name });
+              }}><Table2 size={16} />Datasheet View</button>
+            </RibbonGroup>
           </>
         )}
 
         {ribbonTab === 'Create' && (
           <>
-            <button className="ribbon-btn" disabled={!dbInfo} onClick={handleNewTable}><Table2 size={16} />Table</button>
-            <button className="ribbon-btn" disabled={!dbInfo} onClick={() => setQueryWizardOpen(true)}><Search size={16} />Query Wizard</button>
-            <button className="ribbon-btn" disabled={!dbInfo} onClick={() => handleNewObject('query', 'Query', { sql: 'SELECT 1 AS Result;' })}><Search size={16} />Query Design</button>
-            <button className="ribbon-btn" disabled={!dbInfo} onClick={() => handleNewObject('form', 'Form', { tableName: dbInfo?.tables[0] || '', controls: [] })}><LayoutTemplate size={16} />Form Design</button>
-            <button className="ribbon-btn" disabled={!dbInfo} onClick={() => handleNewObject('report', 'Report', { tableName: dbInfo?.tables[0] || '', title: 'Report' })}><FileText size={16} />Report Design</button>
-            <button className="ribbon-btn" disabled={!dbInfo} onClick={() => handleNewObject('macro', 'Macro', { steps: [{ action: 'ShowMessage', arg: 'Hello from OpenAccess Macro!' }] })}><Play size={16} />Macro</button>
-            <button className="ribbon-btn" disabled={!dbInfo} onClick={() => handleNewObject('module', 'Module', { code: '// OpenAccess Module\nreturn "Module executed";' })}><FileCode2 size={16} />Module</button>
+            <RibbonGroup label="Tables"><button className="ribbon-btn" disabled={!dbInfo} onClick={handleNewTable}><Table2 size={16} />Table</button></RibbonGroup>
+            <RibbonGroup label="Queries">
+              <button className="ribbon-btn" disabled={!dbInfo} onClick={() => setQueryWizardOpen(true)}><Search size={16} />Query Wizard</button>
+              <button className="ribbon-btn" disabled={!dbInfo} onClick={() => handleNewObject('query', 'Query', { sql: 'SELECT 1 AS Result;' })}><Search size={16} />Query Design</button>
+            </RibbonGroup>
+            <RibbonGroup label="Forms & Reports">
+              <button className="ribbon-btn" disabled={!dbInfo || !dbInfo.tables.length} title={!dbInfo?.tables.length ? 'Create a table first' : ''} onClick={() => handleNewObject('form', 'Form', { tableName: dbInfo?.tables[0] || '', controls: [] })}><LayoutTemplate size={16} />Form</button>
+              <button className="ribbon-btn" disabled={!dbInfo || !dbInfo.tables.length} title={!dbInfo?.tables.length ? 'Create a table first' : ''} onClick={() => handleNewObject('report', 'Report', { tableName: dbInfo?.tables[0] || '', title: 'Report' })}><FileText size={16} />Report</button>
+            </RibbonGroup>
+            <RibbonGroup label="Other">
+              <button className="ribbon-btn" disabled={!dbInfo} onClick={() => handleNewObject('macro', 'Macro', { steps: [{ action: 'ShowMessage', arg: 'Hello from OpenAccess Macro!' }] })}><Play size={16} />Macro</button>
+              <button className="ribbon-btn" disabled={!dbInfo} onClick={() => handleNewObject('module', 'Module', { code: '// OpenAccess Module\nreturn "Module executed";' })}><FileCode2 size={16} />Module</button>
+            </RibbonGroup>
           </>
         )}
 
         {ribbonTab === 'External Data' && (
           <>
-            <button className="ribbon-btn" disabled={!dbInfo} onClick={async () => {
+            <RibbonGroup label="Text files">
+              <button className="ribbon-btn" disabled={!dbInfo} onClick={async () => {
               const res = await window.openAccess.importCsv();
               if (res) { await refreshDb(); setStatusMsg(`Imported ${res.inserted} rows into ${res.tableName}`); }
             }}><Upload size={16} />Import CSV</button>
@@ -236,7 +328,8 @@ export default function App() {
               const res = await window.openAccess.exportCsv(activeTab.name);
               if (res) setStatusMsg(`Exported ${activeTab.name} to ${res.path}`);
             }}><Download size={16} />Export CSV</button>
-            <div className="ribbon-sep" />
+            </RibbonGroup>
+            <RibbonGroup label="JSON">
             <button className="ribbon-btn" disabled={!dbInfo} onClick={async () => {
               const res = await window.openAccess.importJson();
               if (res) { await refreshDb(); setStatusMsg(`Imported ${res.inserted} JSON rows into ${res.tableName}`); }
@@ -246,7 +339,8 @@ export default function App() {
               const res = await window.openAccess.exportJson(activeTab.name);
               if (res) setStatusMsg(`Exported ${activeTab.name} to ${res.path}`);
             }}><Download size={16} />Export JSON</button>
-            <div className="ribbon-sep" />
+            </RibbonGroup>
+            <RibbonGroup label="Excel">
             <button className="ribbon-btn" disabled={!dbInfo} onClick={async () => {
               const res = await window.openAccess.importExcel();
               if (res) { await refreshDb(); setStatusMsg(`Imported ${res.inserted} Excel rows into ${res.tableName}`); }
@@ -256,83 +350,50 @@ export default function App() {
               const res = await window.openAccess.exportExcel(activeTab.name);
               if (res) setStatusMsg(`Exported ${activeTab.name} to ${res.path}`);
             }}><Download size={16} />Export Excel</button>
+            </RibbonGroup>
+            <RibbonGroup label="Access databases">
+            <button className="ribbon-btn" disabled={!dbInfo} onClick={async () => {
+              try {
+                const res = await window.openAccess.importAccessDatabase();
+                if (res) { await refreshDb(); setStatusMsg(`Imported ${res.tables.length} tables and ${res.inserted} records from Access`); }
+              } catch (error: any) {
+                setStatusMsg(`Access import failed: ${error.message}`);
+              }
+            }}><Upload size={16} />Import Access</button>
+            </RibbonGroup>
           </>
         )}
 
         {ribbonTab === 'Database Tools' && (
           <>
-            <button className="ribbon-btn" disabled={!dbInfo} onClick={() => openTab({ id: 'relationships', title: 'Relationships', type: 'relationships', name: 'Relationships' })}><GitBranch size={16} />Relationships</button>
-            <button className="ribbon-btn" disabled={!dbInfo} onClick={async () => {
+            <RibbonGroup label="Relationships"><button className="ribbon-btn" disabled={!dbInfo} onClick={() => openTab({ id: 'relationships', title: 'Relationships', type: 'relationships', name: 'Relationships' })}><GitBranch size={16} />Relationships</button></RibbonGroup>
+            <RibbonGroup label="Tools"><button className="ribbon-btn" disabled={!dbInfo} onClick={async () => {
               const res = await window.openAccess.compactAndRepair();
               setStatusMsg(`Compact & Repair: ${res.detail}`);
-            }}><Database size={16} />Compact & Repair</button>
-            <button className="ribbon-btn" disabled={!dbInfo} onClick={() => setUsersModal(true)}><Users size={16} />Users & Login</button>
+            }}><Database size={16} />Compact & Repair</button></RibbonGroup>
+            <RibbonGroup label="Security"><button className="ribbon-btn" disabled={!dbInfo} onClick={() => setUsersModal(true)}><Users size={16} />Users & Login</button></RibbonGroup>
           </>
         )}
 
         {ribbonTab === 'Table Fields' && isTableActive && activeTab && (
-          <>
+          <RibbonGroup label="Views">
             <button className="ribbon-btn" onClick={() => {
               const nextType = activeTab.type === 'table-datasheet' ? 'table-design' : 'table-datasheet';
               openTab({ id: `${nextType === 'table-design' ? 'design' : 'data'}:${activeTab.name}`, title: nextType === 'table-design' ? `${activeTab.name} (Design)` : activeTab.name, type: nextType, name: activeTab.name });
             }}><Wrench size={16} />Switch View</button>
-          </>
+          </RibbonGroup>
         )}
 
         {ribbonTab === 'Admin' && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <Shield size={16} />
-            {!adminUnlocked ? (
-              <form style={{ display: 'flex', alignItems: 'center', gap: 8 }} onSubmit={async (e) => {
-                e.preventDefault();
-                if (adminPassInput === '201009') {
-                  setAdminUnlocked(true);
-                  setAdminError('');
-                  if (dbInfo) {
-                    setAdminUsers(await window.openAccess.listUsers());
-                    setAdminReviews(await window.openAccess.listReviews());
-                  }
-                  if (sbUrl && sbKey) {
-                    try {
-                      const [uRes, rRes] = await Promise.all([
-                        fetch(`${sbUrl}/rest/v1/oa_users?select=*&order=id.desc`, { headers: { apikey: sbKey, Authorization: `Bearer ${sbKey}` } }),
-                        fetch(`${sbUrl}/rest/v1/oa_reviews?select=*&order=id.desc`, { headers: { apikey: sbKey, Authorization: `Bearer ${sbKey}` } })
-                      ]);
-                      if (uRes.ok) {
-                        const cloudUsers = await uRes.json();
-                        setAdminUsers((prev) => [...cloudUsers.map((u: any) => ({ ...u, username: `${u.email} (Cloud)` })), ...prev]);
-                      }
-                      if (rRes.ok) {
-                        const cloudReviews = await rRes.json();
-                        setAdminReviews((prev) => [...cloudReviews.map((r: any) => ({ ...r, author_email: `${r.author_email} (Cloud)` })), ...prev]);
-                      }
-                    } catch {}
-                  }
-                } else {
-                  setAdminError('Incorrect admin passcode. Wait 3s...');
-                  setAdminCooldown(3);
-                  const timer = setInterval(() => {
-                    setAdminCooldown((c) => {
-                      if (c <= 1) { clearInterval(timer); return 0; }
-                      return c - 1;
-                    });
-                  }, 1000);
-                }
-              }}>
-                <input type="password" placeholder="Enter Admin Passcode" value={adminPassInput} onChange={(e) => setAdminPassInput(e.target.value)} disabled={adminCooldown > 0} />
-                <button type="submit" className="btn-accent" disabled={adminCooldown > 0}>{adminCooldown > 0 ? `Wait ${adminCooldown}s` : 'Unlock Admin'}</button>
-                {adminError && <span style={{ color: '#c94f52', fontSize: 12 }}>{adminError}</span>}
-              </form>
+            {currentUser?.role !== 'admin' ? (
+              <><span>{isSupabaseConfigured ? 'Sign in with your Supabase administrator account to view cloud registrations and reviews.' : 'Admin sign-in is available after Supabase is configured.'}</span><button className="btn-accent" onClick={() => setLoginModal(true)}>Sign In</button></>
             ) : (
               <>
-                <span style={{ fontWeight: 600, color: 'var(--accent)' }}>Admin Unlocked</span>
-                <button className="btn-sec" onClick={async () => {
-                  if (dbInfo) {
-                    setAdminUsers(await window.openAccess.listUsers());
-                    setAdminReviews(await window.openAccess.listReviews());
-                  }
-                }}>Refresh Admin Data</button>
-                <button className="btn-sec" onClick={() => { setAdminUnlocked(false); setAdminPassInput(''); }}>Lock</button>
+                <span style={{ fontWeight: 600, color: 'var(--accent)' }}>{adminUnlocked ? 'Admin access verified' : 'Administrator account signed in'}</span>
+                <button className="btn-sec" onClick={() => void loadAdminData().catch((error: any) => setStatusMsg(`Could not load admin data: ${error.message}`))}>Refresh Admin Data</button>
+                <button className="btn-sec" onClick={() => setAdminUnlocked((value) => !value)}>{adminUnlocked ? 'Lock' : 'Open Admin'}</button>
               </>
             )}
           </div>
@@ -346,14 +407,58 @@ export default function App() {
         )}
       </div>
 
+      {ribbonTab === 'File' ? (
+        <div className="backstage">
+          <nav className="backstage-nav" aria-label="File menu">
+            <div className="backstage-brand"><img src="./brand-mark.svg" alt="" /><span>OpenAccess Studio</span></div>
+            {(['Home', 'New', 'Open', 'Info'] as const).map((page) => (
+              <button key={page} className={`backstage-nav-item ${filePage === page ? 'active' : ''}`} onClick={() => setFilePage(page)}>
+                {page === 'Home' ? '⌂' : page === 'New' ? '+' : page === 'Open' ? '▱' : 'ⓘ'}<span>{page === 'Info' ? 'Database Info' : page}</span>
+              </button>
+            ))}
+            {dbInfo && <button className="backstage-nav-item backstage-close" onClick={handleCloseDb}><X size={16} /><span>Close Database</span></button>}
+          </nav>
+          <main className="backstage-content">
+            {filePage === 'Home' && (
+              <>
+                <h1>Good {clockTime.getHours() < 12 ? 'morning' : clockTime.getHours() < 18 ? 'afternoon' : 'evening'}</h1>
+                <section className="backstage-section">
+                  <div className="backstage-section-head"><h2>New</h2><button className="text-action" onClick={() => setFilePage('New')}>More templates →</button></div>
+                  <button className="new-database-card" onClick={handleNewDb}><span className="database-file-icon"><Database size={30} /></span><strong>Blank database</strong><small>Create a new OpenAccess database</small></button>
+                </section>
+                <section className="backstage-section recent-section">
+                  <div className="backstage-section-head"><h2>Open</h2><button className="text-action" onClick={() => setFilePage('Open')}>Browse for a database →</button></div>
+                  <div className="recent-switch"><span className="recent-pill">Recent</span><span>Databases opened on this computer</span></div>
+                  {recentDbs.length ? (
+                    <div className="recent-list">
+                      {recentDbs.map((item) => <button key={item.path} className="recent-database" onClick={() => openRecentDatabase(item.path)}><span className="recent-db-icon"><Database size={18} /></span><span className="recent-db-label"><strong>{item.name}</strong><small>{item.path}</small></span><span className="recent-db-date">Open</span></button>)}
+                    </div>
+                  ) : <div className="recent-empty"><FolderOpen size={22} /><span>Your recent databases will appear here.</span><button className="btn-sec" onClick={handleOpenDb}>Open a database</button></div>}
+                </section>
+              </>
+            )}
+            {filePage === 'New' && (
+              <section className="file-page-card"><p className="eyebrow">CREATE</p><h1>Start with a blank database</h1><p>Choose a location and name. You can add tables, queries, forms, reports, and other objects after it opens.</p><button className="btn-accent" onClick={handleNewDb}><Plus size={16} /> Create blank database</button></section>
+            )}
+            {filePage === 'Open' && (
+                  <section className="file-page-card"><p className="eyebrow">OPEN</p><h1>Open a database</h1><p>Open an OpenAccess or SQLite database, or import tables from a Microsoft Access <code>.accdb</code> or <code>.mdb</code> file.</p><button className="btn-accent" onClick={handleOpenDb}><FolderOpen size={16} /> Browse for a database</button></section>
+            )}
+            {filePage === 'Info' && (
+              <section className="file-page-card"><p className="eyebrow">DATABASE INFORMATION</p><h1>{dbInfo?.name || 'No database open'}</h1>{dbInfo ? <><dl className="database-info-list"><dt>Location</dt><dd>{dbInfo.path}</dd><dt>Tables</dt><dd>{dbInfo.tables.length}</dd><dt>Saved objects</dt><dd>{dbInfo.objects.length}</dd><dt>File size</dt><dd>{(dbInfo.sizeBytes / 1024).toFixed(1)} KB</dd></dl><div style={{ display: 'flex', gap: 8 }}><button className="btn-sec" onClick={async () => { const result = await window.openAccess.backupDatabase(); if (result) setStatusMsg(`Backed up to ${result.backupPath}`); }}>Back Up Database</button><button className="btn-sec" onClick={async () => { const result = await window.openAccess.compactAndRepair(); setStatusMsg(result.detail); }}>Compact &amp; Repair</button></div></> : <p>Open a database to see its file and object details here.</p>}</section>
+            )}
+          </main>
+        </div>
+      ) : (
       <div className="workspace">
-        <aside className="nav-pane">
+        <aside className={`nav-pane ${navCollapsed ? 'nav-pane-collapsed' : ''}`}>
           <div className="nav-header">
-            <span>All Access Objects</span>
+            {!navCollapsed && <span>All Access Objects</span>}
+            <button className="nav-collapse-button" aria-label={navCollapsed ? 'Expand Navigation Pane' : 'Collapse Navigation Pane'} title={`${navCollapsed ? 'Expand' : 'Collapse'} Navigation Pane (F11)`} onClick={() => setNavCollapsed((collapsed) => !collapsed)}>{navCollapsed ? <ChevronRight size={15} /> : <ChevronLeft size={15} />}</button>
           </div>
-          <div className="nav-search">
+          {!navCollapsed && <div className="nav-search">
             <input placeholder="Search objects..." value={navSearch} onChange={(e) => setNavSearch(e.target.value)} />
-          </div>
+          </div>}
+          {!navCollapsed && <>
           <div className="nav-list">
             {!dbInfo ? (
               <p style={{ padding: 10, color: 'var(--muted)' }}>No database open.</p>
@@ -397,6 +502,7 @@ export default function App() {
               </>
             )}
           </div>
+          </>}
         </aside>
 
         <main className="main-pane">
@@ -412,13 +518,13 @@ export default function App() {
           )}
 
           <div className="doc-content">
-            {ribbonTab === 'Admin' && adminUnlocked ? (
+            {ribbonTab === 'Admin' && adminUnlocked && currentUser?.role === 'admin' ? (
               <div style={{ maxWidth: 900 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginBottom: 16 }}>
-                  <img src="./logo-horizontal.jpg" alt="OpenAccess Studio Logo" style={{ height: 56, borderRadius: 6, border: '1px solid var(--border)' }} />
+                  <img src="./brand-horizontal.svg" alt="OpenAccess Studio" style={{ height: 56, maxWidth: '100%' }} />
                   <div>
                     <h2 style={{ margin: 0 }}>Admin Dashboard</h2>
-                    <p style={{ margin: 0, color: 'var(--muted)' }}>Registered Users &amp; Submitted Reviews</p>
+                    <p style={{ margin: 0, color: 'var(--muted)' }}>Registered users and local accounts</p>
                   </div>
                 </div>
                 <h3>Registered People ({adminUsers.length})</h3>
@@ -431,23 +537,18 @@ export default function App() {
                       <td>{u.role}</td>
                       <td>{u.created_at}</td>
                       <td>
-                        <button className="btn-sec" onClick={async () => {
+                        {!u.cloud && <button className="btn-sec" onClick={async () => {
                           setAdminUsers(await window.openAccess.deleteUser(u.id));
                           setStatusMsg(`Removed account ${u.username}`);
-                        }}>Remove</button>
+                        }}>Remove</button>}
                       </td>
                     </tr>
                   ))}</tbody>
                 </table>
-                <h3>User Reviews ({adminReviews.length})</h3>
-                <table className="grid-table">
-                  <thead><tr><th>Email ID</th><th>Rating</th><th>Comment</th><th>Date</th></tr></thead>
-                  <tbody>{adminReviews.map((r) => <tr key={r.id}><td>{r.author_email}</td><td>{'★'.repeat(r.rating)}</td><td>{r.comment}</td><td>{r.created_at}</td></tr>)}</tbody>
-                </table>
               </div>
             ) : !dbInfo ? (
               <div className="welcome">
-                <img src="./logo-horizontal.jpg" alt="OpenAccess Studio" style={{ maxWidth: 360, borderRadius: 8, marginBottom: 14 }} />
+                <img src="./brand-horizontal.svg" alt="OpenAccess Studio" style={{ width: 330, maxWidth: '100%', marginBottom: 14 }} />
                 <h1>Welcome to OpenAccess Studio</h1>
                 <p style={{ color: 'var(--muted)' }}>Create a new SQLite-backed database or open an existing <code>.oadb</code> / <code>.sqlite</code> file to begin designing tables, queries, forms, reports, macros, and modules.</p>
                 <div style={{ display: 'flex', gap: 10, marginTop: 18 }}>
@@ -456,11 +557,30 @@ export default function App() {
                 </div>
               </div>
             ) : !activeTab ? (
-              <div className="welcome">
-                <h2>{dbInfo.name}</h2>
-                <p>Path: <code>{dbInfo.path}</code></p>
-                <p>Tables: {dbInfo.tables.length} | Saved Objects: {dbInfo.objects.length}</p>
-                <p style={{ color: 'var(--muted)' }}>Double-click any object in the Navigation Pane or use the <strong>Create</strong> ribbon tab.</p>
+              <div className="database-home">
+                <header className="database-home-header">
+                  <div><span className="eyebrow">CURRENT DATABASE</span><h1>{dbInfo.name}</h1><code title={dbInfo.path}>{dbInfo.path}</code></div>
+                  <button className="btn-accent" onClick={handleNewTable}><Plus size={15} /> Create table</button>
+                </header>
+                <div className="database-home-stats">
+                  <div><span>Tables</span><strong>{dbInfo.tables.length}</strong></div>
+                  <div><span>Queries, forms &amp; reports</span><strong>{dbInfo.objects.length}</strong></div>
+                  <div><span>Database size</span><strong>{(dbInfo.sizeBytes / 1024).toFixed(1)} KB</strong></div>
+                </div>
+                <section className="database-home-section">
+                  <div className="database-home-section-heading"><div><h2>Start building</h2><p>Choose an object to create in this database.</p></div><button className="text-action" onClick={() => setRibbonTab('Create')}>See Create tools →</button></div>
+                  <div className="database-create-grid">
+                    <button className="database-create-card" onClick={handleNewTable}><span><Table2 size={20} /></span><strong>Table</strong><small>Store and organize records</small></button>
+                    <button className="database-create-card" onClick={() => setQueryWizardOpen(true)}><span><Search size={20} /></span><strong>Query</strong><small>Find and work with data</small></button>
+                    <button className="database-create-card" disabled={!dbInfo.tables.length} title={!dbInfo.tables.length ? 'Create a table first' : ''} onClick={() => handleNewObject('form', 'Form', { tableName: dbInfo.tables[0] || '', controls: [] })}><span><LayoutTemplate size={20} /></span><strong>Form</strong><small>Enter records with a friendly layout</small></button>
+                    <button className="database-create-card" disabled={!dbInfo.tables.length} title={!dbInfo.tables.length ? 'Create a table first' : ''} onClick={() => handleNewObject('report', 'Report', { tableName: dbInfo.tables[0] || '', title: 'Report' })}><span><FileText size={20} /></span><strong>Report</strong><small>Format and print your data</small></button>
+                  </div>
+                </section>
+                <section className="database-home-section database-object-section">
+                  <div className="database-home-section-heading"><div><h2>Tables</h2><p>Open a datasheet or switch to table design.</p></div><button className="text-action" onClick={() => setRibbonTab('Create')}>Create table →</button></div>
+                  {dbInfo.tables.length ? <div className="database-table-list">{dbInfo.tables.map((table) => <div className="database-table-card" key={table}><span className="database-table-icon"><Table2 size={17} /></span><strong title={table}>{table}</strong><button className="btn-sec" onClick={() => openTab({ id: `data:${table}`, title: table, type: 'table-datasheet', name: table })}>Open datasheet</button><button className="btn-sec" onClick={() => openTab({ id: `design:${table}`, title: `${table} (Design)`, type: 'table-design', name: table })}>Design</button></div>)}</div> : <div className="database-empty-state"><span className="database-empty-icon"><Table2 size={23} /></span><div><strong>This database is ready for its first table</strong><p>Create a table to define fields, then open its datasheet to add records.</p></div><button className="btn-accent" onClick={handleNewTable}>Create first table</button></div>}
+                </section>
+                {dbInfo.objects.length > 0 && <section className="database-home-section database-object-section"><div className="database-home-section-heading"><div><h2>Saved objects</h2><p>Continue working on an existing database object.</p></div></div><div className="database-table-list">{dbInfo.objects.map((object) => <button className="database-table-card database-object-card" key={`${object.kind}:${object.name}`} onClick={() => openTab({ id: `${object.kind}:${object.name}`, title: object.name, type: object.kind, name: object.name })}><span className="database-table-icon"><FileText size={17} /></span><strong>{object.name}</strong><small>{object.kind}</small><ChevronRight size={16} /></button>)}</div></section>}
               </div>
             ) : activeTab.type === 'table-datasheet' ? (
               <AccessDatasheet tableName={activeTab.name} setStatus={setStatusMsg} />
@@ -471,7 +591,7 @@ export default function App() {
             ) : activeTab.type === 'form' ? (
               <FormView name={activeTab.name} dbInfo={dbInfo} onSaved={refreshDb} setStatus={setStatusMsg} />
             ) : activeTab.type === 'report' ? (
-              <ReportView name={activeTab.name} dbInfo={dbInfo} onSaved={refreshDb} />
+                <ReportView name={activeTab.name} dbInfo={dbInfo} onSaved={refreshDb} setStatus={setStatusMsg} />
             ) : activeTab.type === 'macro' ? (
               <MacroView name={activeTab.name} dbInfo={dbInfo} onSaved={refreshDb} onOpenTab={openTab} setStatus={setStatusMsg} />
             ) : activeTab.type === 'module' ? (
@@ -482,6 +602,7 @@ export default function App() {
           </div>
         </main>
       </div>
+      )}
 
       <footer className="statusbar">
         <span>{statusMsg}</span>
@@ -535,13 +656,13 @@ export default function App() {
         <UsersModal onClose={() => setUsersModal(false)} setStatus={setStatusMsg} />
       )}
       {loginModal && (
-        <LoginModal onClose={() => setLoginModal(false)} onLogin={(u) => { setCurrentUser(u); setLoginModal(false); setStatusMsg(`Signed in as ${u.email}`); }} />
+        <LoginModal onClose={() => setLoginModal(false)} onLogin={(u) => { setCurrentUser(u); setAdminUnlocked(u.role === 'admin'); setLoginModal(false); setStatusMsg(`Signed in as ${u.email}`); }} />
       )}
       {reviewModal && (
-        <ReviewModal defaultEmail={currentUser?.email || ''} onClose={() => setReviewModal(false)} onSubmitted={() => { setReviewModal(false); setStatusMsg('Review submitted — visible in Admin tab'); }} />
+        <ReviewModal defaultEmail={currentUser?.email || ''} recipientEmail={REVIEW_RECIPIENT_EMAIL} onClose={() => setReviewModal(false)} onSubmitted={() => { setReviewModal(false); setStatusMsg('Review email prepared. Send it from your email app.'); }} />
       )}
       {changePwModal && currentUser && (
-        <ChangePasswordModal email={currentUser.email} onClose={() => setChangePwModal(false)} onChanged={() => { setChangePwModal(false); setStatusMsg('Password updated'); }} />
+        <ChangePasswordModal email={currentUser.email} accessToken={currentUser.accessToken} onClose={() => setChangePwModal(false)} onChanged={() => { setChangePwModal(false); setStatusMsg('Password updated'); }} />
       )}
       {queryWizardOpen && dbInfo && (
         <QueryWizardModal
@@ -616,7 +737,7 @@ function QueryWizardModal({ dbInfo, onClose, onCreate }: { dbInfo: DbInfo; onClo
   );
 }
 
-function ChangePasswordModal({ email, onClose, onChanged }: { email: string; onClose: () => void; onChanged: () => void }) {
+function ChangePasswordModal({ email, accessToken, onClose, onChanged }: { email: string; accessToken?: string; onClose: () => void; onChanged: () => void }) {
   const [pw, setPw] = useState('');
   const [err, setErr] = useState('');
   return (
@@ -626,7 +747,8 @@ function ChangePasswordModal({ email, onClose, onChanged }: { email: string; onC
         onSubmit={async (e) => {
           e.preventDefault();
           try {
-            await window.openAccess.changePassword(email, pw);
+            if (accessToken) await updateCloudPassword(accessToken, pw);
+            else await window.openAccess.changePassword(email, pw);
             onChanged();
           } catch (ex: any) { setErr(ex.message); }
         }}
@@ -643,7 +765,7 @@ function ChangePasswordModal({ email, onClose, onChanged }: { email: string; onC
   );
 }
 
-function LoginModal({ onClose, onLogin }: { onClose: () => void; onLogin: (u: { email: string; role: string }) => void }) {
+function LoginModal({ onClose, onLogin }: { onClose: () => void; onLogin: (u: AppUser) => void }) {
   const [isRegister, setIsRegister] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -659,7 +781,18 @@ function LoginModal({ onClose, onLogin }: { onClose: () => void; onLogin: (u: { 
           if (cooldown > 0) return;
           setErr('');
           try {
-            if (isRegister) {
+            if (isSupabaseConfigured) {
+              if (isRegister) {
+                const result = await signUpCloud(email, password);
+                if (result.emailConfirmationRequired) {
+                  setErr('Account created. Check your email to confirm it, then sign in here.');
+                  return;
+                }
+                if (result.session) onLogin(result.session);
+              } else {
+                onLogin(await signInCloud(email, password));
+              }
+            } else if (isRegister) {
               await window.openAccess.createUser(email, password, 'user');
               onLogin({ email, role: 'user' });
             } else {
@@ -682,6 +815,7 @@ function LoginModal({ onClose, onLogin }: { onClose: () => void; onLogin: (u: { 
           <img src="./app-icon.png" alt="Logo" style={{ height: 32, width: 32, objectFit: 'cover', borderRadius: 6 }} />
           <h3 style={{ margin: 0 }}>{isRegister ? 'Create Account' : 'User Sign In'}</h3>
         </div>
+        <p style={{ margin: '0 0 12px', color: 'var(--muted)', fontSize: 11 }}>{isSupabaseConfigured ? 'Account stored securely in Supabase Auth.' : 'Local account mode. Cloud account sync is not configured in this build.'}</p>
         {err && <p style={{ color: '#c94f52', fontSize: 12 }}>{err}</p>}
         <label style={{ display: 'block', marginBottom: 4 }}>Email ID</label>
         <input type="email" required style={{ width: '100%', marginBottom: 10 }} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" disabled={cooldown > 0} />
@@ -699,7 +833,7 @@ function LoginModal({ onClose, onLogin }: { onClose: () => void; onLogin: (u: { 
   );
 }
 
-function ReviewModal({ defaultEmail, onClose, onSubmitted }: { defaultEmail: string; onClose: () => void; onSubmitted: () => void }) {
+function ReviewModal({ defaultEmail, recipientEmail, onClose, onSubmitted }: { defaultEmail: string; recipientEmail: string; onClose: () => void; onSubmitted: () => void }) {
   const [email, setEmail] = useState(defaultEmail);
   const [rating, setRating] = useState(5);
   const [comment, setComment] = useState('');
@@ -712,24 +846,24 @@ function ReviewModal({ defaultEmail, onClose, onSubmitted }: { defaultEmail: str
         onSubmit={async (e) => {
           e.preventDefault();
           try {
-            await window.openAccess.addReview(email, rating, comment);
+            await window.openAccess.openReviewEmail({ email, rating, comment });
             onSubmitted();
           } catch (ex: any) { setErr(ex.message); }
         }}
       >
         <h3 style={{ margin: '0 0 12px' }}>Leave a Review</h3>
         {err && <p style={{ color: '#c94f52', fontSize: 12 }}>{err}</p>}
-        <label style={{ display: 'block', marginBottom: 4 }}>Email ID</label>
-        <input type="email" required style={{ width: '100%', marginBottom: 10 }} value={email} onChange={(e) => setEmail(e.target.value)} />
+        <p style={{ color: 'var(--muted)', fontSize: 12, margin: '0 0 10px' }}>Your email app will open with this review addressed to {recipientEmail}. You will need to press Send there.</p>
+        <label style={{ display: 'block', marginBottom: 4 }}>Your email (optional)</label><input type="email" maxLength={254} style={{ width: '100%', marginBottom: 10 }} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" />
         <label style={{ display: 'block', marginBottom: 4 }}>Rating</label>
         <select style={{ width: '100%', marginBottom: 10 }} value={rating} onChange={(e) => setRating(Number(e.target.value))}>
           {[5, 4, 3, 2, 1].map((n) => <option key={n} value={n}>{n} Stars</option>)}
         </select>
         <label style={{ display: 'block', marginBottom: 4 }}>Review</label>
-        <textarea rows={4} required style={{ width: '100%', marginBottom: 14 }} value={comment} onChange={(e) => setComment(e.target.value)} placeholder="Share your feedback..." />
+        <textarea rows={4} required maxLength={1500} style={{ width: '100%', marginBottom: 14 }} value={comment} onChange={(e) => setComment(e.target.value)} placeholder="Share your feedback..." />
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
           <button type="button" className="btn-sec" onClick={onClose}>Cancel</button>
-          <button type="submit" className="btn-accent">Submit Review</button>
+          <button type="submit" className="btn-accent">Prepare Email Draft</button>
         </div>
       </form>
     </div>
@@ -748,7 +882,16 @@ function NavGroup({ title, collapsed, onToggle, children }: { title: string; col
   );
 }
 
-function QueryView({ name, dbInfo, onSaved, setStatus }: { name: string; dbInfo: DbInfo; onSaved: () => Promise<void>; setStatus: (s: string) => void }) {
+function RibbonGroup({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="ribbon-group">
+      <div className="ribbon-group-items">{children}</div>
+      <span>{label}</span>
+    </div>
+  );
+}
+
+const QueryView = React.memo(function QueryView({ name, dbInfo, onSaved, setStatus }: { name: string; dbInfo: DbInfo; onSaved: () => Promise<void>; setStatus: (s: string) => void }) {
   const obj = dbInfo.objects.find((o) => o.kind === 'query' && o.name === name);
   const [mode, setMode] = useState<'design' | 'sql'>('design');
   const [table, setTable] = useState<string>(obj?.definition?.table || dbInfo.tables[0] || '');
@@ -824,105 +967,302 @@ function QueryView({ name, dbInfo, onSaved, setStatus }: { name: string; dbInfo:
       )}
       {err && <p style={{ color: '#c94f52' }}>{err}</p>}
       {result?.kind === 'rows' && (
-        <table className="grid-table" style={{ marginTop: 12 }}>
-          <thead><tr>{result.columns.map((c: string) => <th key={c}>{c}</th>)}</tr></thead>
-          <tbody>{result.rows.map((r: any, i: number) => <tr key={i}>{result.columns.map((c: string) => <td key={c}>{String(r[c] ?? '')}</td>)}</tr>)}</tbody>
-        </table>
+        <>
+          {result.truncated && <p className="query-limit-note">Showing the first {result.rows.length} rows to keep large results responsive. Add criteria to narrow the query.</p>}
+          <div className="query-results"><table className="grid-table" style={{ marginTop: 12 }}>
+            <thead><tr>{result.columns.map((c: string) => <th key={c}>{c}</th>)}</tr></thead>
+            <tbody>{result.rows.map((r: any, i: number) => <tr key={i}>{result.columns.map((c: string) => <td key={c}>{String(r[c] ?? '')}</td>)}</tr>)}</tbody>
+          </table></div>
+        </>
       )}
       {result?.kind === 'exec' && <p style={{ marginTop: 10 }}>Affected rows: {result.changes}</p>}
     </div>
   );
-}
+});
 
-function FormView({ name, dbInfo, onSaved, setStatus }: { name: string; dbInfo: DbInfo; onSaved: () => Promise<void>; setStatus: (s: string) => void }) {
+const FormView = React.memo(function FormView({ name, dbInfo, onSaved, setStatus }: { name: string; dbInfo: DbInfo; onSaved: () => Promise<void>; setStatus: (s: string) => void }) {
   const obj = dbInfo.objects.find((o) => o.kind === 'form' && o.name === name);
   const [tableName, setTableName] = useState<string>(obj?.definition?.tableName || dbInfo.tables[0] || '');
-  const [mode, setMode] = useState<'design' | 'view'>('view');
+  const [mode, setMode] = useState<'design' | 'view' | 'split'>('view');
+  const [splitOrientation, setSplitOrientation] = useState<'stacked' | 'side'>('stacked');
   const [rows, setRows] = useState<any[]>([]);
+  const [schema, setSchema] = useState<FieldDef[]>([]);
+  const [controls, setControls] = useState<{ field: string; label: string; type: 'text' | 'number' | 'date' | 'checkbox' | 'textarea' }[]>(obj?.definition?.controls || []);
   const [idx, setIdx] = useState(0);
+  const [draft, setDraft] = useState<Record<string, any>>({});
+  const [error, setError] = useState<string | null>(null);
+  const isNewRecord = idx >= rows.length;
+  const current = isNewRecord ? null : rows[idx] || null;
+
+  const loadRecords = async () => {
+    if (!tableName) return;
+    const [fields, records] = await Promise.all([
+      window.openAccess.getTableSchema(tableName),
+      window.openAccess.getRows(tableName)
+    ]);
+    setSchema(fields);
+    setRows(records);
+    setIdx((i) => Math.min(i, records.length));
+    setControls((previous) => {
+      const available = new Set(fields.map((field) => field.name));
+      const retained = previous.filter((control) => available.has(control.field));
+      const existing = new Set(retained.map((control) => control.field));
+      const inferred = fields.filter((field) => !existing.has(field.name)).map((field) => ({
+        field: field.name,
+        label: field.name,
+        type: (field.accessType === 'Yes/No' ? 'checkbox' : field.accessType === 'Long Text' ? 'textarea' : field.accessType === 'Number' || field.accessType === 'Currency' || field.accessType === 'Large Number' ? 'number' : field.accessType === 'Date/Time' ? 'date' : 'text') as 'text' | 'number' | 'date' | 'checkbox' | 'textarea'
+      }));
+      return [...retained, ...inferred];
+    });
+  };
 
   useEffect(() => {
-    if (tableName) window.openAccess.getRows(tableName).then(setRows);
+    setIdx(0);
+    if (tableName) void loadRecords();
   }, [tableName]);
 
-  const current = rows[idx] || null;
+  useEffect(() => {
+    setDraft(current ? { ...current } : {});
+  }, [idx, rows]);
+
+  const updateControl = (index: number, update: Partial<(typeof controls)[number]>) => {
+    setControls((previous) => previous.map((control, i) => i === index ? { ...control, ...update } : control));
+  };
+
+  const saveRecord = async () => {
+    setError(null);
+    try {
+      if (isNewRecord) {
+        await window.openAccess.insertRow(tableName, draft);
+        const updated = await window.openAccess.getRows(tableName);
+        setRows(updated);
+        setIdx(Math.max(0, updated.length - 1));
+        setStatus('New record saved');
+      } else if (current) {
+        await window.openAccess.updateRow(tableName, current._rowid_, draft);
+        await loadRecords();
+        setStatus('Record saved');
+      }
+    } catch (e: any) {
+      setError(e.message || 'Could not save the record');
+    }
+  };
 
   return (
     <div>
       <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 10 }}>
         <h3>Form: {name}</h3>
         <div style={{ display: 'flex', gap: 8 }}>
-          <select value={tableName} onChange={(e) => setTableName(e.target.value)}>
+          <label>Record Source <select value={tableName} onChange={(e) => setTableName(e.target.value)}>
             {dbInfo.tables.map((t) => <option key={t} value={t}>{t}</option>)}
-          </select>
+          </select></label>
           <button className="btn-sec" onClick={() => setMode((m) => (m === 'design' ? 'view' : 'design'))}>{mode === 'design' ? 'Form View' : 'Design View'}</button>
-          <button className="btn-accent" onClick={async () => { await window.openAccess.saveObject('form', name, { tableName }); await onSaved(); setStatus(`Saved form ${name}`); }}>Save</button>
+          {mode !== 'design' && <button className={mode === 'split' ? 'btn-accent' : 'btn-sec'} disabled={!tableName} onClick={() => setMode((currentMode) => currentMode === 'split' ? 'view' : 'split')}>{mode === 'split' ? 'Single Form' : 'Split Form'}</button>}
+          {mode === 'split' && <button className="btn-sec" onClick={() => setSplitOrientation((orientation) => orientation === 'stacked' ? 'side' : 'stacked')}>{splitOrientation === 'stacked' ? 'Side by side' : 'Stacked'}</button>}
+          {mode === 'design' ? (
+            <button className="btn-accent" onClick={async () => { await window.openAccess.saveObject('form', name, { tableName, controls }); await onSaved(); setStatus(`Saved form design ${name}`); }}>Save Design</button>
+          ) : (
+            <button className="btn-accent" onClick={saveRecord}>Save Record</button>
+          )}
         </div>
       </div>
-      {!current ? (
-        <p style={{ color: 'var(--muted)' }}>No records in {tableName || 'selected table'}.</p>
-      ) : (
-        <div style={{ border: '1px solid var(--border)', padding: 16, borderRadius: 6, maxWidth: 520 }}>
-          {Object.keys(current).filter((k) => k !== '_rowid_').map((k) => (
-            <div key={k} style={{ marginBottom: 10 }}>
-              <label style={{ display: 'block', fontWeight: 600, marginBottom: 3 }}>{k}</label>
-              <input style={{ width: '100%' }} defaultValue={current[k] ?? ''} onBlur={async (e) => {
-                await window.openAccess.updateRow(tableName, current._rowid_, { [k]: e.target.value });
-                setStatus('Record updated via Form');
-              }} />
+      {error && <div role="alert" style={{ color: '#9b1c1c', background: '#fde8e8', padding: 8, marginBottom: 10 }}>{error}</div>}
+      {mode === 'design' ? (
+        <div className="form-designer-layout">
+          <aside className="form-field-panel">
+            <div className="designer-panel-heading"><h4>Field List</h4><small>{schema.length} fields</small></div>
+            <p>Add fields to your layout. Drag-free controls can be reordered with the arrow buttons.</p>
+            {schema.map((field) => {
+              const included = controls.some((control) => control.field === field.name);
+              return <button key={field.name} className="form-field-add" disabled={included} onClick={() => setControls((previous) => [...previous, { field: field.name, label: field.name, type: 'text' }])}><span>{included ? '✓' : '+'}</span><strong>{field.name}</strong><small>{field.accessType}</small></button>;
+            })}
+          </aside>
+          <section className="form-canvas-wrap">
+            <div className="designer-canvas-toolbar"><div><strong>Form canvas</strong><span>Bound to {tableName}</span></div><span>{controls.length} controls</span></div>
+            <div className="form-canvas">
+              <header><strong>{name}</strong><small>FORM DESIGN</small></header>
+              {controls.length === 0 ? <div className="form-canvas-empty"><LayoutTemplate size={24} /><strong>Your form is empty</strong><span>Select a field on the left to add its bound control.</span></div> : controls.map((control, i) => (
+              <div className="form-control-card" key={`${control.field}-${i}`}>
+                <div className="form-control-card-heading"><span className="form-control-grip" aria-hidden="true">⠿</span><span>Bound field · {control.field}</span><div className="form-control-move">
+                  <button className="btn-sec" aria-label={`Move ${control.field} up`} disabled={i === 0} onClick={() => setControls((previous) => { const next = [...previous]; [next[i - 1], next[i]] = [next[i], next[i - 1]]; return next; })}>↑</button>
+                  <button className="btn-sec" aria-label={`Move ${control.field} down`} disabled={i === controls.length - 1} onClick={() => setControls((previous) => { const next = [...previous]; [next[i + 1], next[i]] = [next[i], next[i + 1]]; return next; })}>↓</button>
+                  <button className="btn-sec" aria-label={`Remove ${control.field}`} onClick={() => setControls((previous) => previous.filter((_, index) => index !== i))}>×</button>
+                </div></div>
+                <div className="form-control-config">
+                  <label>Caption<input aria-label={`${control.field} label`} value={control.label} onChange={(e) => updateControl(i, { label: e.target.value })} /></label>
+                  <label>Control type<select aria-label={`${control.field} control type`} value={control.type} onChange={(e) => updateControl(i, { type: e.target.value as (typeof controls)[number]['type'] })}>
+                    <option value="text">Text Box</option><option value="textarea">Long Text Box</option><option value="number">Number</option><option value="date">Date/Time</option><option value="checkbox">Check Box</option>
+                  </select></label>
+                </div>
+              </div>
+              ))}
             </div>
-          ))}
-          <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
-            <button className="btn-sec" disabled={idx <= 0} onClick={() => setIdx((i) => i - 1)}>Previous</button>
-            <span>Record {idx + 1} of {rows.length}</span>
-            <button className="btn-sec" disabled={idx >= rows.length - 1} onClick={() => setIdx((i) => i + 1)}>Next</button>
-          </div>
+          </section>
         </div>
+      ) : (
+        <>
+          <div className={`form-split-view ${mode === 'split' ? `form-split-${splitOrientation}` : ''}`}>
+          <div className="form-record-card">
+            <div className="form-record-heading"><div><span className="eyebrow">DATA ENTRY FORM</span><strong>{name}</strong></div><span>Source · {tableName}</span></div>
+            {controls.filter((control) => schema.some((field) => field.name === control.field)).map((control) => (
+              <div key={control.field} style={{ display: 'grid', gridTemplateColumns: 'minmax(130px, 1fr) minmax(200px, 2fr)', gap: 12, alignItems: 'center', marginBottom: 10 }}>
+                <label htmlFor={`form-${control.field}`} style={{ fontWeight: 600 }}>{control.label || control.field}</label>
+                {control.type === 'checkbox' ? (
+                  <input id={`form-${control.field}`} type="checkbox" checked={!!draft[control.field]} onChange={(e) => setDraft((previous) => ({ ...previous, [control.field]: e.target.checked ? 1 : 0 }))} />
+                ) : control.type === 'textarea' ? (
+                  <textarea id={`form-${control.field}`} rows={3} value={draft[control.field] ?? ''} onChange={(e) => setDraft((previous) => ({ ...previous, [control.field]: e.target.value }))} />
+                ) : (
+                  <input id={`form-${control.field}`} type={control.type === 'date' ? 'datetime-local' : control.type === 'number' ? 'number' : 'text'} value={draft[control.field] ?? ''} disabled={schema.find((field) => field.name === control.field)?.accessType === 'AutoNumber'} onChange={(e) => setDraft((previous) => ({ ...previous, [control.field]: e.target.value }))} />
+                )}
+              </div>
+            ))}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, borderTop: '1px solid var(--border)', paddingTop: 12, marginTop: 12 }}>
+              <button className="btn-sec" disabled={idx <= 0} onClick={() => setIdx(0)}>|◀</button>
+              <button className="btn-sec" disabled={idx <= 0} onClick={() => setIdx((i) => i - 1)}>◀</button>
+              <span>Record {isNewRecord ? 'New' : idx + 1} of {rows.length}</span>
+              <button className="btn-sec" disabled={isNewRecord || idx >= rows.length - 1} onClick={() => setIdx((i) => i + 1)}>▶</button>
+              <button className="btn-sec" disabled={isNewRecord || rows.length === 0} onClick={() => setIdx(rows.length - 1)}>▶|</button>
+              <button className="btn-sec" onClick={() => setIdx(rows.length)}>New Record</button>
+              <button className="btn-sec" disabled={!current} onClick={() => setDraft({ ...current })}>Undo</button>
+            </div>
+          </div>
+          {mode === 'split' && <section className="form-split-datasheet"><header><strong>Datasheet</strong><span>{rows.length >= 500 ? 'Showing first 500 records' : `${rows.length} records`}</span></header><div className="form-split-grid-scroll"><table className="grid-table"><thead><tr><th className="form-row-selector" aria-label="Current record" />{schema.map((field) => <th key={field.name}>{field.name}</th>)}</tr></thead><tbody>{rows.map((record, rowIndex) => <tr key={record._rowid_ ?? rowIndex} className={rowIndex === idx ? 'selected' : ''} tabIndex={0} onClick={() => setIdx(rowIndex)} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setIdx(rowIndex); } }}>{<td className="form-row-selector">{rowIndex === idx ? '›' : ''}</td>}{schema.map((field) => <td key={field.name}>{String(record[field.name] ?? '')}</td>)}</tr>)}</tbody></table></div></section>}
+          </div>
+          <p style={{ color: 'var(--muted)', fontSize: 12 }}>Changes are saved when you choose <strong>Save Record</strong>. Selecting a row in the datasheet changes the current form record.</p>
+        </>
       )}
     </div>
   );
-}
+});
 
-function ReportView({ name, dbInfo, onSaved }: { name: string; dbInfo: DbInfo; onSaved: () => Promise<void> }) {
+const ReportView = React.memo(function ReportView({ name, dbInfo, onSaved, setStatus }: { name: string; dbInfo: DbInfo; onSaved: () => Promise<void>; setStatus: (message: string) => void }) {
+  const pageSize = 100;
   const obj = dbInfo.objects.find((o) => o.kind === 'report' && o.name === name);
   const [tableName, setTableName] = useState<string>(obj?.definition?.tableName || dbInfo.tables[0] || '');
+  const [title, setTitle] = useState<string>(obj?.definition?.title || name);
+  const [selectedColumns, setSelectedColumns] = useState<string[]>(obj?.definition?.columns || []);
+  const [sortBy, setSortBy] = useState<string>(obj?.definition?.sortBy || '');
+  const [designMode, setDesignMode] = useState(false);
   const [rows, setRows] = useState<any[]>([]);
+  const [schema, setSchema] = useState<FieldDef[]>([]);
+  const [totalRecords, setTotalRecords] = useState(0);
+  const [page, setPage] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [printRows, setPrintRows] = useState<any[] | null>(null);
+  const [error, setError] = useState('');
 
   useEffect(() => {
-    if (tableName) window.openAccess.getRows(tableName).then(setRows);
-  }, [tableName]);
+    if (!tableName) return;
+    let current = true;
+    setLoading(true);
+    setError('');
+    Promise.all([
+      window.openAccess.getTableSchema(tableName),
+      window.openAccess.getReportPage(tableName, pageSize, page * pageSize, sortBy)
+    ]).then(([fields, result]) => {
+      if (!current) return;
+      setSchema(fields);
+      setRows(result.rows);
+      setTotalRecords(result.total);
+    }).catch((reason: any) => {
+      if (current) setError(reason.message || 'Could not load the report preview.');
+    }).finally(() => {
+      if (current) setLoading(false);
+    });
+    return () => { current = false; };
+  }, [tableName, page, sortBy]);
 
-  const cols = rows.length > 0 ? Object.keys(rows[0]).filter((k) => k !== '_rowid_') : [];
+  const availableColumns = schema.map((field) => field.name);
+  const cols = (selectedColumns.length ? selectedColumns : availableColumns).filter((column) => availableColumns.includes(column));
+  const reportRows = printRows ?? rows;
+  const totalPages = Math.max(1, Math.ceil(totalRecords / pageSize));
+  const saveReport = async () => {
+    await window.openAccess.saveObject('report', name, { tableName, title, columns: cols, sortBy });
+    await onSaved();
+    setStatus(`Saved report design ${name}`);
+  };
+  const printReport = async (asPdf: boolean) => {
+    try {
+      setLoading(true);
+      const allRows = await window.openAccess.getRows(tableName, Math.max(totalRecords, 1));
+      setPrintRows(allRows);
+      await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+      if (asPdf) {
+        const result = await window.openAccess.exportPdf(name);
+        if (result) setStatus(`Exported report to ${result.path}`);
+      } else {
+        window.print();
+      }
+    } catch (reason: any) {
+      setError(reason.message || 'Could not prepare the report for printing.');
+    } finally {
+      setPrintRows(null);
+      setLoading(false);
+    }
+  };
 
   return (
     <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 10 }}>
-        <h3>Report Preview: {name}</h3>
+      <div className="report-toolbar" style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 10, gap: 12 }}>
+        <h3 style={{ margin: 0 }}>Report {designMode ? 'Design' : 'Preview'}: {name}</h3>
         <div style={{ display: 'flex', gap: 8 }}>
-          <select value={tableName} onChange={(e) => setTableName(e.target.value)}>
+          <select value={tableName} onChange={(e) => { setPage(0); setSelectedColumns([]); setSortBy(''); setTableName(e.target.value); }}>
             {dbInfo.tables.map((t) => <option key={t} value={t}>{t}</option>)}
           </select>
-          <button className="btn-sec" onClick={async () => { await window.openAccess.saveObject('report', name, { tableName }); await onSaved(); }}>Save</button>
-          <button className="btn-accent" onClick={async () => {
-            const res = await window.openAccess.exportPdf(name);
-            if (res) alert(`Exported PDF to ${res.path}`);
-          }}>Export PDF</button>
-          <button className="btn-sec" onClick={() => window.print()}>Print</button>
+          <button className="btn-sec" onClick={() => setDesignMode((value) => !value)}>{designMode ? 'Preview' : 'Design View'}</button>
+          <button className="btn-sec" onClick={saveReport}>Save Design</button>
+          <button className="btn-accent" disabled={loading} onClick={() => printReport(true)}>Export PDF</button>
+          <button className="btn-sec" disabled={loading} onClick={() => printReport(false)}>Print</button>
         </div>
       </div>
-      <div style={{ border: '1px solid var(--border)', padding: 16 }}>
-        <h2>{name} — {tableName}</h2>
-        <table className="grid-table">
+      {designMode && (
+        <section style={{ border: '1px solid var(--border)', background: 'var(--surface-alt)', padding: 12, marginBottom: 14, display: 'grid', gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <label>Report title <input value={title} onChange={(e) => setTitle(e.target.value)} /></label>
+            <label>Sort records by <select value={sortBy} onChange={(e) => { setPage(0); setSortBy(e.target.value); }}><option value="">(Table order)</option>{availableColumns.map((column) => <option key={column} value={column}>{column}</option>)}</select></label>
+          </div>
+          <div>
+            <strong>Fields to include</strong>
+            <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginTop: 6 }}>
+              {availableColumns.map((column) => (
+                <label key={column}><input type="checkbox" checked={selectedColumns.length === 0 || selectedColumns.includes(column)} onChange={(e) => setSelectedColumns((previous) => {
+                  const current = previous.length === 0 ? availableColumns : previous;
+                  const next = e.target.checked ? [...current, column] : current.filter((value) => value !== column);
+                  return next.length === availableColumns.length ? [] : next;
+                })} /> {column}</label>
+              ))}
+            </div>
+          </div>
+          <p style={{ margin: 0, color: 'var(--muted)', fontSize: 12 }}>The preview updates as you change the report design. Save Design to keep it with this database.</p>
+        </section>
+      )}
+      {error && <p role="alert" className="report-error">{error}</p>}
+      <div className="report-paper" style={{ border: '1px solid var(--border)', padding: 20, background: 'var(--surface)' }}>
+        <header style={{ borderBottom: '2px solid var(--accent)', paddingBottom: 10, marginBottom: 14 }}>
+          <h1 style={{ margin: '0 0 4px', fontSize: 22 }}>{title}</h1>
+          <span style={{ color: 'var(--muted)' }}>{tableName} · {printRows ? reportRows.length : totalRecords} records</span>
+        </header>
+        {loading && !printRows ? <p className="report-loading">Loading report preview…</p> : null}
+        <table className="grid-table report-preview-table">
           <thead><tr>{cols.map((c) => <th key={c}>{c}</th>)}</tr></thead>
-          <tbody>{rows.map((r, i) => <tr key={i}>{cols.map((c) => <td key={c}>{String(r[c] ?? '')}</td>)}</tr>)}</tbody>
+          <tbody>{reportRows.map((r, i) => <tr key={r._rowid_ ?? i}>{cols.map((c) => <td key={c}>{String(r[c] ?? '')}</td>)}</tr>)}</tbody>
         </table>
-        <p style={{ marginTop: 12, color: 'var(--muted)' }}>Total Records: {rows.length}</p>
+        <p style={{ marginTop: 12, color: 'var(--muted)' }}>Total Records: {printRows ? reportRows.length : totalRecords}</p>
       </div>
+      {!printRows && <div className="report-pagination" aria-label="Report pages">
+        <span>{loading ? 'Updating preview…' : `Page ${page + 1} of ${totalPages} · ${totalRecords.toLocaleString()} records`}</span>
+        <div className="report-page-buttons">
+          <button className="btn-sec" disabled={page === 0 || loading} onClick={() => setPage(0)}>First</button>
+          <button className="btn-sec" disabled={page === 0 || loading} onClick={() => setPage((value) => Math.max(0, value - 1))}>Previous</button>
+          <button className="btn-sec" disabled={page + 1 >= totalPages || loading} onClick={() => setPage((value) => Math.min(totalPages - 1, value + 1))}>Next</button>
+          <button className="btn-sec" disabled={page + 1 >= totalPages || loading} onClick={() => setPage(totalPages - 1)}>Last</button>
+        </div>
+      </div>}
     </div>
   );
-}
+});
 
-function MacroView({ name, dbInfo, onSaved, onOpenTab, setStatus }: { name: string; dbInfo: DbInfo; onSaved: () => Promise<void>; onOpenTab: (t: OpenTab) => void; setStatus: (s: string) => void }) {
+const MacroView = React.memo(function MacroView({ name, dbInfo, onSaved, onOpenTab, setStatus }: { name: string; dbInfo: DbInfo; onSaved: () => Promise<void>; onOpenTab: (t: OpenTab) => void; setStatus: (s: string) => void }) {
   const obj = dbInfo.objects.find((o) => o.kind === 'macro' && o.name === name);
   const [steps, setSteps] = useState<{ action: string; arg: string }[]>(obj?.definition?.steps || [{ action: 'ShowMessage', arg: 'Hello!' }]);
 
@@ -965,7 +1305,7 @@ function MacroView({ name, dbInfo, onSaved, onOpenTab, setStatus }: { name: stri
       ))}
     </div>
   );
-}
+});
 
 function ModuleView({ name, dbInfo, onSaved, setStatus }: { name: string; dbInfo: DbInfo; onSaved: () => Promise<void>; setStatus: (s: string) => void }) {
   const obj = dbInfo.objects.find((o) => o.kind === 'module' && o.name === name);

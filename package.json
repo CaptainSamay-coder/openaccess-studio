@@ -1,19 +1,19 @@
 {
   "name": "openaccess-studio",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "OpenAccess Studio - Independent Microsoft Access alternative built with Electron, React, TypeScript, and SQLite",
   "author": "Captain Samay <samay@example.com>",
   "homepage": "https://github.com/CaptainSamay-coder/openaccess-studio",
   "main": "electron/main.cjs",
   "type": "module",
   "scripts": {
-    "dev:vite": "vite",
-    "build": "tsc && vite build",
-    "start": "npm run build && electron .",
+    "dev:vite": "node ./node_modules/vite/bin/vite.js",
+    "build": "node ./node_modules/typescript/bin/tsc && node ./node_modules/vite/bin/vite.js build",
+    "start": "npm run build && node ./scripts/start-electron.mjs",
     "test": "vitest run",
-    "build:win": "electron-builder --win",
-    "build:store": "electron-builder --win appx",
-    "build:linux": "electron-builder --linux"
+    "build:win": "node ./node_modules/electron-builder/cli.js --win nsis",
+    "build:store": "node ./node_modules/electron-builder/cli.js --win appx",
+    "build:linux": "node ./node_modules/electron-builder/cli.js --linux"
   },
   "build": {
     "appId": "com.captainsamay.openaccessstudio",
@@ -37,7 +37,7 @@
         "nsis",
         "appx"
       ],
-      "icon": "public/app-icon.png"
+      "icon": "public/app-icon.ico"
     },
     "linux": {
       "target": [

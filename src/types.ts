@@ -39,19 +39,22 @@ export interface OpenTab {
 declare global {
   interface Window {
     openAccess: {
+      openReviewEmail: (review: { email?: string; rating: number; comment: string }) => Promise<{ recipient: string }>;
       createDatabase: (p?: string) => Promise<DbInfo | null>;
       openDatabase: (p?: string) => Promise<DbInfo | null>;
       closeDatabase: () => Promise<boolean>;
       getDatabaseInfo: () => Promise<DbInfo>;
       createTable: (n: string, f: FieldDef[]) => Promise<FieldDef[]>;
+      saveTableDesign: (n: string, f: FieldDef[]) => Promise<FieldDef[]>;
       getTableSchema: (n: string) => Promise<FieldDef[]>;
       dropTable: (n: string) => Promise<boolean>;
       renameTable: (o: string, n: string) => Promise<boolean>;
       getRows: (n: string, l?: number) => Promise<Record<string, any>[]>;
+      getReportPage: (n: string, l: number, o: number, s?: string) => Promise<{ rows: Record<string, any>[]; total: number; limit: number; offset: number }>;
       insertRow: (n: string, r: Record<string, any>) => Promise<{ lastInsertRowid: number }>;
       updateRow: (n: string, id: number, p: Record<string, any>) => Promise<{ changes: number }>;
       deleteRow: (n: string, id: number) => Promise<{ changes: number }>;
-      runSql: (s: string, p?: any[]) => Promise<{ kind: string; columns?: string[]; rows?: any[]; changes?: number }>;
+      runSql: (s: string, p?: any[]) => Promise<{ kind: string; columns?: string[]; rows?: any[]; changes?: number; truncated?: boolean }>;
       saveObject: (k: ObjectKind, n: string, d: any, g?: string) => Promise<any>;
       listObjects: () => Promise<DbObject[]>;
       deleteObject: (k: ObjectKind, n: string) => Promise<boolean>;
@@ -74,6 +77,7 @@ declare global {
       exportPdf: (n?: string) => Promise<{ path: string } | null>;
       exportExcel: (t: string) => Promise<{ path: string } | null>;
       importExcel: (t?: string) => Promise<{ tableName: string; inserted: number } | null>;
+      importAccessDatabase: () => Promise<{ provider: string; tables: { sourceName: string; tableName: string; rows: number }[]; inserted: number } | null>;
     };
   }
 }

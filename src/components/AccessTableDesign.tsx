@@ -7,9 +7,11 @@ const ACCESS_TYPES = [
   'Currency', 'AutoNumber', 'Yes/No', 'Hyperlink', 'Attachment', 'Calculated'
 ];
 
-export function AccessTableDesign({ tableName, onSaved, setStatus }: { tableName: string; onSaved: () => Promise<void>; setStatus: (s: string) => void }) {
+export const AccessTableDesign = React.memo(function AccessTableDesign({ tableName, onSaved, setStatus }: { tableName: string; onSaved: () => Promise<void>; setStatus: (s: string) => void }) {
   const [fields, setFields] = useState<FieldDef[]>([]);
   const [selectedIdx, setSelectedIdx] = useState<number>(0);
+  const [confirmSave, setConfirmSave] = useState(false);
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     window.openAccess.getTableSchema(tableName).then((s) => {
@@ -19,6 +21,20 @@ export function AccessTableDesign({ tableName, onSaved, setStatus }: { tableName
   }, [tableName]);
 
   const selected = fields[selectedIdx] || null;
+
+  const saveDesign = async () => {
+    setSaving(true);
+    try {
+      await window.openAccess.saveTableDesign(tableName, fields);
+      await onSaved();
+      setStatus(`Saved design for ${tableName}; matching records were preserved`);
+      setConfirmSave(false);
+    } catch (err: any) {
+      setStatus(`Could not save design: ${err.message}`);
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const togglePrimaryKey = (idx: number) => {
     setFields((arr) => arr.map((f, i) => (i === idx ? { ...f, isPrimary: !f.isPrimary } : f)));
@@ -34,16 +50,7 @@ export function AccessTableDesign({ tableName, onSaved, setStatus }: { tableName
             Toggle Primary Key
           </button>
           <button className="btn-sec" onClick={() => setFields((f) => [...f, { name: `Field${f.length + 1}`, accessType: 'Short Text' }])}>+ Add Field</button>
-          <button className="btn-accent" onClick={async () => {
-            try {
-              await window.openAccess.dropTable(tableName);
-              await window.openAccess.createTable(tableName, fields);
-              await onSaved();
-              setStatus(`Saved design for ${tableName}`);
-            } catch (err: any) {
-              setStatus(`Error saving design: ${err.message}`);
-            }
-          }}>Save Design</button>
+          <button className="btn-accent" onClick={() => setConfirmSave(true)}>Save Design</button>
         </div>
       </div>
 
@@ -98,6 +105,7 @@ export function AccessTableDesign({ tableName, onSaved, setStatus }: { tableName
           </div>
         </div>
       )}
+      {confirmSave && <div className="design-confirm-backdrop" role="presentation"><section className="design-confirm" role="alertdialog" aria-modal="true" aria-labelledby="design-confirm-title"><h3 id="design-confirm-title">Save table design?</h3><p>OpenAccess Studio will rebuild the table inside a transaction and copy data for fields that keep the same names. New required fields need a default value. Data in removed fields will be discarded.</p><div><button className="btn-sec" disabled={saving} onClick={() => setConfirmSave(false)}>Cancel</button><button className="btn-accent" disabled={saving} onClick={saveDesign}>{saving ? 'Saving…' : 'Save design'}</button></div></section></div>}
     </div>
   );
-}
+});

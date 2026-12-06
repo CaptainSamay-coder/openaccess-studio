@@ -1,15 +1,18 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('openAccess', {
+  openReviewEmail: (review) => ipcRenderer.invoke('feedback:open-review-email', review),
   createDatabase: (p) => ipcRenderer.invoke('db:create', p),
   openDatabase: (p) => ipcRenderer.invoke('db:open', p),
   closeDatabase: () => ipcRenderer.invoke('db:close'),
   getDatabaseInfo: () => ipcRenderer.invoke('db:info'),
   createTable: (n, f) => ipcRenderer.invoke('db:createTable', n, f),
+  saveTableDesign: (n, f) => ipcRenderer.invoke('db:saveTableDesign', n, f),
   getTableSchema: (n) => ipcRenderer.invoke('db:getTableSchema', n),
   dropTable: (n) => ipcRenderer.invoke('db:dropTable', n),
   renameTable: (o, n) => ipcRenderer.invoke('db:renameTable', o, n),
   getRows: (n, l) => ipcRenderer.invoke('db:getRows', n, l),
+  getReportPage: (n, l, o, s) => ipcRenderer.invoke('db:getReportPage', n, l, o, s),
   insertRow: (n, r) => ipcRenderer.invoke('db:insertRow', n, r),
   updateRow: (n, id, p) => ipcRenderer.invoke('db:updateRow', n, id, p),
   deleteRow: (n, id) => ipcRenderer.invoke('db:deleteRow', n, id),
@@ -35,5 +38,6 @@ contextBridge.exposeInMainWorld('openAccess', {
   importJson: (t) => ipcRenderer.invoke('db:importJson', t),
   exportPdf: (n) => ipcRenderer.invoke('db:exportPdf', n),
   exportExcel: (t) => ipcRenderer.invoke('db:exportExcel', t),
-  importExcel: (t) => ipcRenderer.invoke('db:importExcel', t)
+  importExcel: (t) => ipcRenderer.invoke('db:importExcel', t),
+  importAccessDatabase: () => ipcRenderer.invoke('db:importAccess')
 });

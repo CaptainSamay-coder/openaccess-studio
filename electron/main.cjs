@@ -1,14 +1,59 @@
-const { app, BrowserWindow, ipcMain, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
 const { autoUpdater } = require('electron-updater');
 const path = require('node:path');
 const fs = require('node:fs');
+const os = require('node:os');
+const { spawn } = require('node:child_process');
 
 let engine = null;
 let mainWindow = null;
+const reviewRecipientEmail = 'captainsamay@gmail.com';
+const appUserModelId = 'com.captainsamay.openaccessstudio';
+const appIconPng = path.join(__dirname, '..', 'public', 'app-icon.png');
+const appIconIco = path.join(__dirname, '..', 'public', 'app-icon.ico');
+
+if (process.platform === 'win32') {
+  app.setAppUserModelId(appUserModelId);
+}
 
 async function initEngine() {
   const { OpenAccessEngine } = await import('../engine/dbEngine.mjs');
   engine = new OpenAccessEngine();
+}
+
+function readAccessDatabase(databasePath) {
+  if (process.platform !== 'win32') {
+    throw new Error('Microsoft Access database import is currently available on Windows with the Access Database Engine installed.');
+  }
+  const importScript = path.join(__dirname, 'importAccess.ps1');
+  const tempDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'openaccess-import-'));
+  const outputPath = path.join(tempDirectory, 'access-data.json');
+  return new Promise((resolve, reject) => {
+    const child = spawn('powershell.exe', [
+      '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', importScript,
+      '-DatabasePath', databasePath, '-OutputPath', outputPath
+    ], { windowsHide: true });
+    let stderr = '';
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+    child.on('error', (error) => {
+      fs.rmSync(tempDirectory, { recursive: true, force: true });
+      reject(new Error(`Could not start the Access import helper: ${error.message}`));
+    });
+    child.on('close', (code) => {
+      try {
+        if (code !== 0 || !fs.existsSync(outputPath)) {
+          throw new Error(stderr.trim() || `Access import helper exited with code ${code}.`);
+        }
+        const json = fs.readFileSync(outputPath, 'utf8').replace(/^\uFEFF/, '');
+        resolve(JSON.parse(json));
+      } catch (error) {
+        reject(error);
+      } finally {
+        fs.rmSync(tempDirectory, { recursive: true, force: true });
+      }
+    });
+  });
 }
 
 function createWindow() {
@@ -18,7 +63,7 @@ function createWindow() {
     minWidth: 1024,
     minHeight: 680,
     title: 'OpenAccess Studio',
-    icon: path.join(__dirname, '..', 'public', 'app-icon.png'),
+    icon: process.platform === 'win32' ? appIconIco : appIconPng,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -26,6 +71,10 @@ function createWindow() {
       sandbox: true
     }
   });
+
+  if (process.platform === 'win32') {
+    mainWindow.setAppDetails({ appId: appUserModelId, appIconPath: appIconIco });
+  }
 
   if (process.env.VITE_DEV_SERVER_URL) {
     mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
@@ -36,6 +85,20 @@ function createWindow() {
 
 app.whenReady().then(async () => {
   await initEngine();
+
+  ipcMain.handle('feedback:open-review-email', async (_event, review) => {
+    const rating = Number(review?.rating);
+    const email = String(review?.email || '').trim().slice(0, 254);
+    const comment = String(review?.comment || '').trim();
+    if (!Number.isInteger(rating) || rating < 1 || rating > 5) throw new Error('Choose a rating between 1 and 5 stars.');
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('Enter a valid email address or leave it blank.');
+    if (!comment || comment.length > 1500) throw new Error('Write a review of up to 1,500 characters.');
+    const subject = `OpenAccess Studio review (${rating}/5)`;
+    const body = `Rating: ${rating}/5\nFrom: ${email || 'Not provided'}\n\n${comment}`;
+    const mailto = `mailto:${reviewRecipientEmail}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+    await shell.openExternal(mailto);
+    return { recipient: reviewRecipientEmail };
+  });
 
   ipcMain.handle('db:create', async (_e, filePath) => {
     if (!filePath) {
@@ -55,10 +118,32 @@ app.whenReady().then(async () => {
       const res = await dialog.showOpenDialog(mainWindow, {
         title: 'Open OpenAccess Database',
         properties: ['openFile'],
-        filters: [{ name: 'OpenAccess Database', extensions: ['oadb', 'sqlite', 'db'] }]
+        filters: [
+          { name: 'OpenAccess and SQLite databases', extensions: ['oadb', 'sqlite', 'db'] },
+          { name: 'Microsoft Access databases', extensions: ['accdb', 'mdb'] }
+        ]
       });
       if (res.canceled || !res.filePaths[0]) return null;
       filePath = res.filePaths[0];
+    }
+    if (/\.(accdb|mdb)$/i.test(filePath)) {
+      const payload = await readAccessDatabase(filePath);
+      const sourceName = path.parse(filePath).name;
+      const destination = await dialog.showSaveDialog(mainWindow, {
+        title: 'Save the imported OpenAccess database',
+        defaultPath: path.join(path.dirname(filePath), `${sourceName} - OpenAccess.oadb`),
+        filters: [{ name: 'OpenAccess Database', extensions: ['oadb'] }]
+      });
+      if (destination.canceled || !destination.filePath) return null;
+      const targetPath = path.extname(destination.filePath) ? destination.filePath : `${destination.filePath}.oadb`;
+      engine.createDatabase(targetPath);
+      try {
+        engine.importAccessDatabase(payload);
+      } catch (error) {
+        engine.closeDatabase();
+        throw error;
+      }
+      return engine.getDatabaseInfo();
     }
     return engine.openDatabase(filePath);
   });
@@ -66,10 +151,12 @@ app.whenReady().then(async () => {
   ipcMain.handle('db:close', () => { engine.closeDatabase(); return true; });
   ipcMain.handle('db:info', () => engine.getDatabaseInfo());
   ipcMain.handle('db:createTable', (_e, name, fields) => engine.createTable(name, fields));
+  ipcMain.handle('db:saveTableDesign', (_e, name, fields) => engine.saveTableDesign(name, fields));
   ipcMain.handle('db:getTableSchema', (_e, name) => engine.getTableSchema(name));
   ipcMain.handle('db:dropTable', (_e, name) => { engine.dropTable(name); return true; });
   ipcMain.handle('db:renameTable', (_e, oldName, newName) => { engine.renameTable(oldName, newName); return true; });
   ipcMain.handle('db:getRows', (_e, name, limit) => engine.getRows(name, limit));
+  ipcMain.handle('db:getReportPage', (_e, name, limit, offset, sortBy) => engine.getReportPage(name, limit, offset, sortBy));
   ipcMain.handle('db:insertRow', (_e, name, row) => engine.insertRow(name, row));
   ipcMain.handle('db:updateRow', (_e, name, rowid, patch) => engine.updateRow(name, rowid, patch));
   ipcMain.handle('db:deleteRow', (_e, name, rowid) => engine.deleteRow(name, rowid));
@@ -178,6 +265,17 @@ app.whenReady().then(async () => {
     const buf = fs.readFileSync(res.filePaths[0]);
     const target = tableName || path.basename(res.filePaths[0], path.extname(res.filePaths[0])).replace(/[^A-Za-z0-9_]/g, '_');
     return engine.importExcel(target, buf);
+  });
+
+  ipcMain.handle('db:importAccess', async () => {
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: 'Import Microsoft Access tables',
+      properties: ['openFile'],
+      filters: [{ name: 'Microsoft Access databases', extensions: ['accdb', 'mdb'] }]
+    });
+    if (res.canceled || !res.filePaths[0]) return null;
+    const payload = await readAccessDatabase(res.filePaths[0]);
+    return engine.importAccessDatabase(payload);
   });
 
   createWindow();

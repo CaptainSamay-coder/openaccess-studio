@@ -238,6 +238,62 @@ export class OpenAccessEngine {
     return this.getTableSchema(tableName);
   }
 
+  saveTableDesign(tableName, fields) {
+    this._ensureOpen();
+    if (!Array.isArray(fields) || fields.length === 0) throw new Error('A table must have at least one field.');
+    const existing = this.getTableSchema(tableName);
+    if (!existing.length) return this.createTable(tableName, fields);
+    const existingNames = new Set(existing.map((field) => field.name));
+    const tempName = `_oa_design_${crypto.randomBytes(8).toString('hex')}`;
+    const createdFields = fields.map((field) => ({ ...field }));
+
+    // Required fields added to a populated table need a default so old records can be migrated safely.
+    for (const field of createdFields) {
+      if (!existingNames.has(field.name) && field.required && !(field.defaultValue ?? '').toString().length && !(field.isPrimary && field.accessType === 'AutoNumber')) {
+        throw new Error(`Field “${field.name}” is required. Set a default value before adding it to a table that already has records.`);
+      }
+    }
+
+    const createSql = (name) => {
+      const columns = createdFields.map((field) => {
+        const parts = [this._quoteIdent(field.name), ACCESS_FIELD_TYPES[field.accessType] || 'TEXT'];
+        if (field.isPrimary && field.accessType === 'AutoNumber') parts.push('PRIMARY KEY AUTOINCREMENT');
+        else if (field.isPrimary) parts.push('PRIMARY KEY');
+        if (field.required && !field.isPrimary) parts.push('NOT NULL');
+        if (field.defaultValue !== undefined && field.defaultValue !== '') parts.push(`DEFAULT '${String(field.defaultValue).replace(/'/g, "''")}'`);
+        return parts.join(' ');
+      });
+      this.db.exec(`CREATE TABLE ${this._quoteIdent(name)} (${columns.join(', ')});`);
+    };
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      createSql(tempName);
+      const insertFields = createdFields.filter((field) => !(field.isPrimary && field.accessType === 'AutoNumber' && !existingNames.has(field.name)));
+      const expressions = insertFields.map((field) => {
+        if (existingNames.has(field.name)) return this._quoteIdent(field.name);
+        if (field.defaultValue !== undefined && field.defaultValue !== '') return `'${String(field.defaultValue).replace(/'/g, "''")}'`;
+        return 'NULL';
+      });
+      if (insertFields.length) {
+        this.db.exec(`INSERT INTO ${this._quoteIdent(tempName)} (${insertFields.map((field) => this._quoteIdent(field.name)).join(', ')}) SELECT ${expressions.join(', ')} FROM ${this._quoteIdent(tableName)};`);
+      } else {
+        const count = this.db.prepare(`SELECT COUNT(*) AS count FROM ${this._quoteIdent(tableName)}`).get().count;
+        if (count) throw new Error('Could not preserve existing records: add a field that can receive the existing data.');
+      }
+      this.db.exec(`DROP TABLE ${this._quoteIdent(tableName)};`);
+      this.db.exec(`ALTER TABLE ${this._quoteIdent(tempName)} RENAME TO ${this._quoteIdent(tableName)};`);
+      this.db.prepare('DELETE FROM _oa_field_meta WHERE table_name IN (?, ?)').run(tableName, tempName);
+      const addMeta = this.db.prepare(`INSERT INTO _oa_field_meta (table_name, field_name, access_type, field_size, required, default_value, validation_rule, description, is_primary) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+      for (const field of createdFields) addMeta.run(tableName, field.name, field.accessType || 'Short Text', field.fieldSize || null, field.required ? 1 : 0, field.defaultValue ?? null, field.validationRule ?? null, field.description ?? null, field.isPrimary ? 1 : 0);
+      this.db.exec('COMMIT');
+    } catch (error) {
+      try { this.db.exec('ROLLBACK'); } catch {}
+      throw error;
+    }
+    return this.getTableSchema(tableName);
+  }
+
   getTableSchema(tableName) {
     this._ensureOpen();
     const pragma = this.db.prepare(`PRAGMA table_info(${this._quoteIdent(tableName)})`).all();
@@ -277,6 +333,20 @@ export class OpenAccessEngine {
     return rows;
   }
 
+  getReportPage(tableName, limit = 100, offset = 0, sortBy = '') {
+    this._ensureOpen();
+    const quotedTable = this._quoteIdent(tableName);
+    const schema = this.getTableSchema(tableName);
+    const sort = sortBy && schema.some((field) => field.name === sortBy)
+      ? ` ORDER BY ${this._quoteIdent(sortBy)} COLLATE NOCASE`
+      : ' ORDER BY rowid';
+    const safeLimit = Math.max(1, Math.min(250, Number(limit) || 100));
+    const safeOffset = Math.max(0, Number(offset) || 0);
+    const total = Number(this.db.prepare(`SELECT COUNT(*) AS total FROM ${quotedTable}`).get().total);
+    const rows = this.db.prepare(`SELECT rowid AS _rowid_, * FROM ${quotedTable}${sort} LIMIT ? OFFSET ?`).all(safeLimit, safeOffset);
+    return { rows, total, limit: safeLimit, offset: safeOffset };
+  }
+
   insertRow(tableName, row) {
     this._ensureOpen();
     const keys = Object.keys(row).filter((k) => k !== '_rowid_');
@@ -312,9 +382,15 @@ export class OpenAccessEngine {
     const trimmed = sql.trim();
     const isRead = /^(SELECT|PRAGMA|WITH|EXPLAIN)\b/i.test(trimmed);
     if (isRead) {
-      const rows = this.db.prepare(trimmed).all(...params);
+      const rows = [];
+      const iterator = this.db.prepare(trimmed).iterate(...params);
+      let truncated = false;
+      for (const row of iterator) {
+        if (rows.length === 250) { truncated = true; break; }
+        rows.push(row);
+      }
       const columns = rows.length > 0 ? Object.keys(rows[0]) : [];
-      return { kind: 'rows', columns, rows };
+      return { kind: 'rows', columns, rows, truncated };
     }
     const res = this.db.prepare(trimmed).run(...params);
     return { kind: 'exec', changes: res.changes, lastInsertRowid: Number(res.lastInsertRowid || 0) };
@@ -474,5 +550,66 @@ export class OpenAccessEngine {
       inserted++;
     }
     return { tableName, inserted };
+  }
+
+  importAccessDatabase(payload) {
+    this._ensureOpen();
+    if (!payload || !Array.isArray(payload.tables)) throw new Error('The Access import file is invalid.');
+    const existing = new Set(this.listTables().map((name) => name.toLowerCase()));
+    const cleanName = (value, fallback) => {
+      const cleaned = String(value || '').normalize('NFKD').replace(/[^A-Za-z0-9_ ]/g, '_').trim();
+      return (cleaned || fallback).slice(0, 60);
+    };
+    const uniqueName = (value, used) => {
+      const base = cleanName(value, 'Imported');
+      let name = base;
+      let suffix = 2;
+      while (used.has(name.toLowerCase())) name = `${base.slice(0, 55)}_${suffix++}`;
+      used.add(name.toLowerCase());
+      return name;
+    };
+    const typeFor = (adoType) => {
+      const type = Number(adoType);
+      if (type === 11) return 'Yes/No';
+      if (type === 7 || type === 133 || type === 134 || type === 135) return 'Date/Time';
+      if (type === 6 || type === 14 || type === 131) return 'Currency';
+      if ([2, 3, 16, 17, 20, 21].includes(type)) return 'Large Number';
+      if ([4, 5, 131, 139].includes(type)) return 'Number';
+      if ([128, 129, 204, 205].includes(type)) return 'Long Text';
+      if ([201, 202, 203, 130].includes(type)) return 'Long Text';
+      return 'Short Text';
+    };
+    const usedTables = new Set(existing);
+    const plans = payload.tables.map((source) => {
+      const tableName = uniqueName(source.name, usedTables);
+      const usedColumns = new Set();
+      const columns = (source.columns || []).map((column, index) => ({
+        name: uniqueName(column.name, usedColumns),
+        accessType: typeFor(column.adoType),
+        fieldSize: Number(column.size) > 0 && Number(column.size) < 32768 ? Number(column.size) : null,
+        sourceName: column.name,
+        index
+      }));
+      if (columns.length === 0) return null;
+      return { sourceName: source.name, tableName, columns, rows: source.rows || [] };
+    }).filter(Boolean);
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      let inserted = 0;
+      for (const plan of plans) {
+        this.createTable(plan.tableName, plan.columns.map(({ name, accessType, fieldSize }) => ({ name, accessType, fieldSize })));
+        const insert = this.db.prepare(`INSERT INTO ${this._quoteIdent(plan.tableName)} (${plan.columns.map((column) => this._quoteIdent(column.name)).join(', ')}) VALUES (${plan.columns.map(() => '?').join(', ')})`);
+        for (const values of plan.rows) {
+          insert.run(...plan.columns.map((column) => values[column.index] ?? null));
+          inserted++;
+        }
+      }
+      this.db.exec('COMMIT');
+      return { provider: payload.provider || 'Microsoft Access Database Engine', tables: plans.map(({ sourceName, tableName, rows }) => ({ sourceName, tableName, rows: rows.length })), inserted };
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
 }

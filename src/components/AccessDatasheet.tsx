@@ -1,15 +1,16 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Key, Trash2 } from 'lucide-react';
 import type { FieldDef } from '../types';
 
 const ROW_HEIGHT = 28;
 const VISIBLE_COUNT = 22;
 
-export function AccessDatasheet({ tableName, setStatus }: { tableName: string; setStatus: (s: string) => void }) {
+export const AccessDatasheet = React.memo(function AccessDatasheet({ tableName, setStatus }: { tableName: string; setStatus: (s: string) => void }) {
   const [schema, setSchema] = useState<FieldDef[]>([]);
   const [rows, setRows] = useState<Record<string, any>[]>([]);
   const [newRow, setNewRow] = useState<Record<string, any>>({});
   const [filter, setFilter] = useState('');
+  const [filterInput, setFilterInput] = useState('');
   const [sortCol, setSortCol] = useState<string | null>(null);
   const [sortAsc, setSortAsc] = useState(true);
   const [colWidths, setColWidths] = useState<Record<string, number>>({});
@@ -25,16 +26,22 @@ export function AccessDatasheet({ tableName, setStatus }: { tableName: string; s
   };
   useEffect(() => { load(); }, [tableName]);
 
-  const filtered = rows.filter((r) =>
-    !filter || Object.values(r).some((v) => String(v ?? '').toLowerCase().includes(filter.toLowerCase()))
-  );
-  const sorted = sortCol
+  useEffect(() => {
+    const timer = window.setTimeout(() => setFilter(filterInput), 140);
+    return () => window.clearTimeout(timer);
+  }, [filterInput]);
+
+  const filtered = useMemo(() => {
+    const needle = filter.trim().toLocaleLowerCase();
+    return rows.filter((r) => !needle || Object.values(r).some((v) => String(v ?? '').toLocaleLowerCase().includes(needle)));
+  }, [rows, filter]);
+  const sorted = useMemo(() => sortCol
     ? [...filtered].sort((a, b) => {
         const av = String(a[sortCol] ?? '');
         const bv = String(b[sortCol] ?? '');
         return sortAsc ? av.localeCompare(bv, undefined, { numeric: true }) : bv.localeCompare(av, undefined, { numeric: true });
       })
-    : filtered;
+    : filtered, [filtered, sortCol, sortAsc]);
 
   const startIdx = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - 3);
   const endIdx = Math.min(sorted.length, startIdx + VISIBLE_COUNT + 6);
@@ -75,7 +82,7 @@ export function AccessDatasheet({ tableName, setStatus }: { tableName: string; s
           <span style={{ fontSize: 12, color: 'var(--muted)' }}>{sorted.length} records</span>
         </div>
         <div style={{ display: 'flex', gap: 8 }}>
-          <input placeholder="Filter records..." value={filter} onChange={(e) => setFilter(e.target.value)} style={{ width: 220 }} />
+          <input placeholder="Filter records..." value={filterInput} onChange={(e) => setFilterInput(e.target.value)} style={{ width: 220 }} />
           <button className="btn-sec" onClick={load}>Refresh</button>
         </div>
       </div>
@@ -214,4 +221,4 @@ export function AccessDatasheet({ tableName, setStatus }: { tableName: string; s
       </div>
     </div>
   );
-}
+});

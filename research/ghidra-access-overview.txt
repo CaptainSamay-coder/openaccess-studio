@@ -1,0 +1,168 @@
+Program: MSACCESS.EXE
+Executable: /C:/Program Files/Microsoft Office/root/Office16/MSACCESS.EXE
+Functions recovered by Ghidra: 46714
+Functions with non-default names: 4117
+
+Strings mentioning form/report/query/table/datasheet/relationship (first 160):
+140aa37f0	Default File Format
+140aa3950	Four-Digit Year Formatting All Databases
+140aa3c70	GermanPostReform
+140aa3da8	Query Design Font Size
+140aa3f80	Default Datasheet Alternate Row Color
+140aa4000	Show Smart Tags on Forms
+140aa43b0	Query Design Font Name
+140aa4430	Common Report Errors Error Checking
+140aa4550	Show Smart Tags on Datasheets
+140aa8020	Format
+140aa8030	FormName
+140aa8408	OnFormat
+140aa89c8	FormatPictureText
+140aa8c00	DatasheetFontName
+140aa8c28	DatasheetFontHeight
+140aa8c50	DatasheetFontWeight
+140aa8c78	DatasheetFontItalic
+140aa8ca0	DatasheetFontUnderline
+140aa92f0	FormatCount
+140aa9350	Forms
+140aa9360	Reports
+140aa9390	Form
+140aa93a0	Report
+140aa9498	ServerFilterByForm
+140aa9a98	DatasheetForeColor
+140aa9c10	DatasheetGridlinesBehavior
+140aa9c48	DatasheetGridlinesColor
+140aa9c78	DatasheetCellsEffect
+140aa9ca8	DatasheetBackColor
+140aa9cd0	DatasheetBorderLineStyle
+140aa9d10	HorizontalDatasheetGridlineStyle
+140aa9d58	VerticalDatasheetGridlineStyle
+140aa9da0	DatasheetColumnHeaderUnderlineStyle
+140aa9ed0	DatasheetFontBold
+140aaa0e8	ConditionalFormat
+140aaa328	SubdatasheetName
+140aaa458	SubdatasheetHeight
+140aaa4b8	SubdatasheetExpanded
+140aaa8a0	AllowFormView
+140aaa8c0	AllowDatasheetView
+140aaa998	OnQuery
+140aaa9a8	BeforeQuery
+140aaacc0	NoFormat
+140aaaea8	SplitFormOrientation
+140aaaed8	SplitFormPrinting
+140aaaf00	SplitFormDatasheet
+140aaaf28	SplitFormSplitterBar
+140aaaf88	SplitFormSize
+140aaafd0	AllowReportView
+140aab008	TextFormat
+140aab278	OnFormatEmMacro
+140aaba20	BeforeQueryEmMacro
+140aaba48	QueryEmMacro
+140aabce0	ListItemsEditForm
+140aabf00	DatasheetAlternateBackColor
+140aac008	DatasheetBackColor12
+140aac038	DatasheetForeColor12
+140aac068	DatasheetGridlinesColor12
+140aac190	DatasheetCaption
+140aac340	Transform
+140aac730	ConditionalFormat14
+140aac810	NavigationSubform
+140aad0f8	DatasheetBackThemeColorIndex
+140aad138	DatasheetBackTint
+140aad160	DatasheetBackShade
+140aad190	DatasheetGridlinesThemeColorIndex
+140aad1d8	DatasheetGridlinesTint
+140aad208	DatasheetGridlinesShade
+140aad238	DatasheetForeThemeColorIndex
+140aad278	DatasheetForeTint
+140aad2a0	DatasheetForeShade
+140aad760	DisplayFormat
+140aad8e8	TransformedRowSource
+140aadae0	PrimaryValuesAxisFormat
+140aadb10	SecondaryValuesAxisFormat
+140aaf0b0	Format$(
+140aaf388	TextFormat
+140aaf480	Format(
+140aaf530	Table/Query
+140ab13a8	TextFormat
+140ab1ad8	ReportAddinCustomUIErrors
+140ab21b8	Format
+140ab2518	_AppHomeForm
+140ab27a0	Report_
+140ab27b0	Form_
+140ab2b88	Format
+140b4fac0	http://schemas.microsoft.com/sqlserver/reporting/2009/01/reportdefinition
+140b4fb60	http://schemas.microsoft.com/office/accessservices/2009/forms
+140b4fca0	http://schemas.openxmlformats.org/markup-compatibility/2006
+140b4fdb0	http://schemas.microsoft.com/office/accessservices/2009/04/reports
+140b4fe40	http://schemas.microsoft.com/office/accessservices/2009/04/forms
+140b50020	http://schemas.microsoft.com/office/accessservices/2009/11/reports
+140b500b0	http://schemas.microsoft.com/office/accessservices/2009/11/forms
+140b50698	Format
+140b51e50	PDF Format
+140b51e68	XPS Format
+140b51e80	Rich Text Format
+140b51ea8	Snapshot Format
+140b52200	<ExportExcel  AccessObject="|2" ObjectType="|3" ExcelFormat="|4" Range="|5" />
+140b522b0	<ExportExcelPresentation  AccessObject="|1" ObjectType="|2" AutoStart="|3" ExcelFormat="|4" />
+140b52630	<ExportdBase dBaseFormat="|1" AccessObject="|2" ObjectType="|3" />
+140b529c0	<ImportAccess ImportExportSpecs="|1" MenusAndToolbars="|2" Relationships="|3" NavPane="|4" StructureAndData="|5" QueriesAsTables="|6" Resources="|7"> |8	</ImportAccess>
+140b52bf0	PresentationTarget="|0" ImageTarget="|1" PersistReportML="|2" RunFromServer="|3"
+140b52c98	TransformPath="|0"
+140b52cc0	Encoding="|0" FilterCriteria='|1' ApplySort="|2" LiveReportSource="|3"
+140b53780	;Table;Query;Form;Report;Macro;Module;Data Access Page;Server View;Diagram;Stored Procedure;Function
+140b53850	Table;Query;Form;Report;Macro;Module;Data Access Page;Server View;Diagram;Stored Procedure;Function
+140b53b50	Format
+140b53de0	Report
+140b53df0	Query
+140b53e00	Form
+140b54170	<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Template xmlns="http://schemas.microsoft.com/office/access/2005/04/template/start"><TemplateFormat>2</TemplateFormat><FlipRightToLeft>0</FlipRightToLeft><PerformLocalizationFixup>0</PerformLocalizationFixup></Template>
+140b545a8	<szRelationship>
+140b545d0	</szRelationship>
+140b547c0	<MSysRelationships>
+140b547f0	</MSysRelationships>
+140b54c08	InstantiationForm
+140b54ee8	Query
+140b54f28	Form
+140b54f38	Report
+140b54f68	query
+140b54fa8	form
+140b54fb8	report
+140b54ff0	Relationships
+140b55058	relationships
+140b55a88	szRelationship
+140b55b28	Report
+140b55b48	Form
+140b55b58	Query
+140b55cf8	templ:PerformFontFixup
+140b55d40	templ:PerformLocalizationFixup
+140b55e38	templ:TemplateFormat
+140b56038	//MSysRelationships
+140b560e8	form
+140b560f8	query
+140b56118	report
+140b56148	Format
+140b563d8	DatasheetForeTint
+140b56400	DatasheetForeShade
+140b56428	DatasheetGridlinesTint
+140b56458	DatasheetGridlinesShade
+140b564b8	ListItemsEditForm
+140b574a0	acNavigationGroupForms
+140b574d0	acNavigationGroupReports
+140b58040	TextFormat
+140b58150	ExcelFormat
+140b58180	LotusFormat
+140b582f8	TransformName
+140b58318	TransformPath
+140b583c0	LiveReportSource
+140b58450	PersistReportML
+140b58508	dBaseFormat
+140b58520	ParadoxFormat
+140b585e0	Relationships
+140b58730	Query
+140b58740	Form
+140b58750	Report
+140b58d68	Rich Text Format
+140b58d90	Snapshot Format
+140b58eb8	PDF Format
+
+Matched strings written: 160

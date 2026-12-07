@@ -87,4 +87,95 @@ describe('OpenAccessEngine', () => {
     expect(engine.authenticateUser('samay', 'newpass456').username).toBe('samay');
     expect(engine.deleteUser(auth.id).length).toBe(0);
   });
+
+  it('never overwrites an existing database and keeps the active database open after failed create/open attempts', () => {
+    const activePath = path.join(tmpDir, 'protected-active.oadb');
+    const invalidPath = path.join(tmpDir, 'not-a-database.oadb');
+    engine.createDatabase(activePath);
+    engine.createTable('KeepMe', [{ name: 'Value', accessType: 'Short Text' }]);
+    engine.insertRow('KeepMe', { Value: 'existing data' });
+    const bytesBefore = fs.readFileSync(activePath);
+
+    expect(() => engine.createDatabase(activePath)).toThrow(/existing files are never overwritten/i);
+    expect(fs.readFileSync(activePath).equals(bytesBefore)).toBe(true);
+    expect(engine.getRows('KeepMe')[0].Value).toBe('existing data');
+
+    fs.writeFileSync(invalidPath, 'leave this file alone');
+    expect(() => engine.openDatabase(invalidPath)).toThrow();
+    expect(fs.readFileSync(invalidPath, 'utf8')).toBe('leave this file alone');
+    expect(engine.getRows('KeepMe')[0].Value).toBe('existing data');
+  });
+
+  it('pages, filters, and sorts the full table in SQLite for datasheet views', () => {
+    engine.createDatabase(path.join(tmpDir, 'datasheet-pages.oadb'));
+    engine.createTable('Entries', [
+      { name: 'ID', accessType: 'AutoNumber', isPrimary: true },
+      { name: 'Label', accessType: 'Short Text' },
+      { name: 'Score', accessType: 'Number' }
+    ]);
+    for (let index = 0; index < 450; index += 1) {
+      engine.insertRow('Entries', { Label: `Entry ${index}`, Score: index });
+    }
+
+    const secondPage = engine.getDatasheetPage('Entries', 200, 200);
+    expect(secondPage.total).toBe(450);
+    expect(secondPage.rows).toHaveLength(200);
+    expect(secondPage.rows[0].Label).toBe('Entry 200');
+
+    const filtered = engine.getDatasheetPage('Entries', 100, 0, 'Score', false, 'ENTRY 42');
+    expect(filtered.total).toBe(11);
+    expect(filtered.rows[0].Label).toBe('Entry 429');
+
+    const descending = engine.getDatasheetPage('Entries', 3, 0, 'Score', false);
+    expect(descending.rows.map((row) => row.Score)).toEqual([449, 448, 447]);
+  });
+
+  it('completes a table design-to-datasheet workflow and preserves schema and records after reopening', () => {
+    const workflowPath = path.join(tmpDir, 'table-workflow.oadb');
+    engine.createDatabase(workflowPath);
+    engine.createTable('FlightLog', [
+      { name: 'ID', accessType: 'AutoNumber', isPrimary: true },
+      { name: 'FlightNumber', accessType: 'Short Text', required: true },
+      { name: 'Origin', accessType: 'Short Text' }
+    ]);
+
+    engine.insertRow('FlightLog', { FlightNumber: 'OA204', Origin: 'DEL' });
+    const initialSchema = engine.getTableSchema('FlightLog');
+    const redesignedSchema = initialSchema.map((field) => field.name === 'Origin'
+      ? { ...field, description: 'Departure airport' }
+      : field);
+    redesignedSchema.push({
+      name: 'Status', accessType: 'Short Text', required: true, defaultValue: 'Scheduled'
+    });
+    engine.saveTableDesign('FlightLog', redesignedSchema);
+
+    let schema = engine.getTableSchema('FlightLog');
+    expect(schema.find((field) => field.name === 'Origin').description).toBe('Departure airport');
+    expect(schema.find((field) => field.name === 'Status')).toMatchObject({
+      accessType: 'Short Text', required: true, defaultValue: 'Scheduled'
+    });
+    let rows = engine.getRows('FlightLog');
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ FlightNumber: 'OA204', Origin: 'DEL', Status: 'Scheduled' });
+
+    const invalidSchema = [...schema, {
+      name: 'Gate', accessType: 'Short Text', required: true, defaultValue: ''
+    }];
+    expect(() => engine.saveTableDesign('FlightLog', invalidSchema)).toThrow(/required.*default value/i);
+    expect(engine.getTableSchema('FlightLog').map((field) => field.name)).toEqual(schema.map((field) => field.name));
+    expect(engine.getRows('FlightLog')[0].FlightNumber).toBe('OA204');
+
+    engine.updateRow('FlightLog', rows[0]._rowid_, { Origin: 'BOM' });
+    let page = engine.getDatasheetPage('FlightLog', 20, 0, 'FlightNumber', true, 'oa204');
+    expect(page.total).toBe(1);
+    expect(page.rows[0]).toMatchObject({ FlightNumber: 'OA204', Origin: 'BOM', Status: 'Scheduled' });
+
+    engine.closeDatabase();
+    engine.openDatabase(workflowPath);
+    schema = engine.getTableSchema('FlightLog');
+    rows = engine.getRows('FlightLog');
+    expect(schema.find((field) => field.name === 'Origin').description).toBe('Departure airport');
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ FlightNumber: 'OA204', Origin: 'BOM', Status: 'Scheduled' });
+  });
 });

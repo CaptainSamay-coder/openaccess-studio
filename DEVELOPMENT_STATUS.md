@@ -25,8 +25,8 @@
 - Large query previews stop after 250 rows and disclose the preview limit; datasheet search is debounced to keep typing responsive
 - Heavy workspace panes are memoized so status-bar updates don't rerender table, query, form, and report editors
 - Windows `.accdb` / `.mdb` table and record import through the installed Microsoft ACE OLEDB provider into a new `.oadb` database or the currently open database
-- Supabase Auth registration/sign-in with a protected registered-users Admin view; reviews are prepared as email drafts to the owner and do not appear in Admin
-- The migration assigns admin to the verified owner email on the server. The project URL and publishable key are configured in ignored `.env.local`; the migration is required for cloud registrations inside the app, while review email drafts work without it
+- Supabase Auth registration/sign-in with a protected Admin view for registered cloud users and submitted reviews
+- Reviews are stored in `openaccess_reviews`; RLS allows public inserts with field validation and restricts review reads to the verified owner admin role. The URL and publishable key are configured in ignored `.env.local`.
 - Removed the previous renderer-side raw-key fetch path and clear its legacy localStorage values on startup; the app uses only a publishable key and never embeds a secret key
 
 ## Incomplete / Planned Features
@@ -47,3 +47,30 @@
 - A read-only Ghidra script wrote `D:\REA\ghidra-projects\OpenAccessStudioAccess-overview.txt`: 46,714 recovered functions, including 4,117 with non-default names, and Access UI/settings strings such as Split Form orientation, datasheet formatting, and form/report/query permissions. No Access PDB was found, so function labels and decompilation are not equivalent to source code.
 - REA 7.0's built-in PE unwind reader independently identified the same executable as x86-64 PE32+ (SHA-256 `15b00032f0c86ffad1afb7ef7744b20f9d2ae449b7103bac40f176ad16063cc1`), with 37,112 primary function entries and 313 chained entries in its exception directory. This count excludes leaf functions with no unwind entry.
 - REA 7.0 on Windows cannot open a caller-selected existing Ghidra project; that feature is supported only by its Linux/macOS launch path. Removed the unsupported project-path keys from REA's persisted configuration. The Ghidra project is saved and auto-analysis succeeded in Ghidra's native headless runner.
+
+## Workspace and release hardening (2026-12-07)
+- Added a visible Datasheet / Design segmented switch above the active table editor, plus `Ctrl+Shift+D`; both open the existing per-table view tabs.
+- REA's Electron analysis found one BrowserWindow, a single contextBridge with 39 exposed API members and 39 main IPC handlers. Static pairing remained ambiguous, so those counts are structural observations rather than proof of runtime behavior.
+- REA's first release exposure audit found 31 dependency source maps with embedded source. Electron Builder now excludes source maps, and the rebuilt ASAR contains zero `.map` paths. The follow-up audit skipped package members and marks source-map checks unknown; see [research notes](research/access-analysis-notes.md) for exact coverage and limitations.
+- Added a Help-tab manual update check, download status/progress and restart-to-install, with startup and six-hour update checks for Windows NSIS and Linux AppImage. Linux `.deb` updates are clearly reported as manual.
+- Fixed the release workflow to attach Linux `latest-linux.yml` and sequence the Windows upload after Linux creates/updates the release. The 1.0.2 → 1.0.3 download/install upgrade remains unverified until a 1.0.3 release is approved and published.
+- Restricted Windows packaging to NSIS and produced a local, unpublished 1.0.3 preview installer in `release`. GitHub Releases remain unchanged.
+- The previous Ghidra overview's recorded executable hash differs from the currently installed Access executable. Do not attribute its recovered function/string inventory to the current binary until the fresh REA/Ghidra search confirms its target and finishes.
+
+## Access workflow and first-run appearance (2026-12-07)
+- Added a selectable Aviation Dark theme as the first-run default; Classic Light and Classic Dark remain available. Existing saved light/dark preference values are preserved.
+- Added a regression guard around SQLite database creation/opening: creation now uses exclusive file creation and refuses an existing path; failed setup/open leaves the previously active connection untouched.
+- TypeScript compilation and Vite production build passed. The engine integration suite now has two passing tests, including existing-file preservation and active-database retention after failed create/open.
+- Windows UI accessibility inspection verified Access Backstage Home and New: Home/New/Open/Account/Options, the time-sensitive greeting, blank database and template list, and recent database list. No recent database was opened. The second visible Access window was minimized during follow-up; UI activation was stopped when the desktop helper detected user input.
+- Full Access workspace mapping (ribbon contexts, table/query/form/report designers, relationships and import/export) remains in progress; the Access Home/New observations alone are not enough to claim UI parity.
+- Live Access workspace inspection of the user's blank Database5 verified table-context ribbon tabs, field data type/property commands, Datasheet/Design view actions, record navigation/search, navigation-pane filtering/groups, and document tabs. UIA activation of additional ribbon states was blocked because Windows returned no clickable geometry; this is not full parity evidence.
+- Current installed Access binary resource inventory was collected with REA: 2,222 entries / 1,104 resources, including UIFILE resource paths. These resource payloads remain opaque and do not prove runtime UI behavior. Evidence stays outside the repository at `D:\REA\rea-temp\OpenAccessStudio-research\access-pe-resources-20261207.json`.
+
+## Admin sign-in and 1.0.3 release readiness (2026-12-07)
+- Supabase Auth inspection found the owner account exists but is still unconfirmed (`Confirmed` is blank). Email/password login must be completed after opening a Supabase confirmation link; the app now offers a resend action when Auth reports an unconfirmed email.
+- Added the previously referenced but missing `202612060001_admin_portal.sql` migration. It assigns the admin claim only to the confirmed owner address, synchronizes profiles, and grants row-level protected profile reads. Apply this migration and `202612070001_reviews.sql` in the intended Supabase project before relying on cloud Admin data.
+- Admin sign-in now remains separate from ordinary user registration and explains the distinction between invalid credentials and a valid account without the admin claim. Password recovery is available in the dialog.
+- Update notices appear in the workspace for Windows and Linux AppImage builds, with a download progress bar and install/restart action. Linux `.deb` remains a manual update path.
+- Release v1.0.3 must include the Windows installer, Linux AppImage, Linux `.deb`, `latest.yml`, `latest-linux.yml`, and Windows blockmap. Full cross-platform upgrade testing still requires the published assets and an installed 1.0.2 client.
+- REA inventoried the current `dist` build and parsed its selected bundled renderer JS into a partial static app graph (one source analyzed, one left outside scope). This is source structure evidence, not runtime assurance; details and IDs are in [research notes](research/access-analysis-notes.md).
+- A fresh isolated preview profile visually confirmed the Aviation Dark first-run theme, `Good evening` time-based greeting, and appearance selector. On a disposable `.oadb`, manually created `FlightLog`, renamed a field in Design View, saved the schema, and switched to Datasheet View. That live pass found and fixed a stale-datasheet bug after adding the first record. In the rebuilt app, reopening the database showed the persisted `OA204` row, then adding `OA205` immediately changed the count from 1 to 2 and displayed both records without manual refresh. The temporary database is `C:\Users\Samay Ghosh\AppData\Local\Temp\OpenAccessStudio-Workflow-20261207.oadb`.

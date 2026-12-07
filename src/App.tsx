@@ -1,21 +1,24 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Database, FolderOpen, Plus, Save, Trash2, RefreshCw, Table2, FileCode2,
-  LayoutTemplate, FileText, Play, Moon, Sun, GitBranch, Download, Upload,
+  LayoutTemplate, FileText, Play, Plane, GitBranch, Download, Upload,
   Wrench, HelpCircle, X, ChevronDown, ChevronLeft, ChevronRight, Search, Users, Shield, Star, LogIn
 } from 'lucide-react';
-import type { DbInfo, FieldDef, ObjectKind, OpenTab } from './types';
+import type { DbInfo, FieldDef, ObjectKind, OpenTab, UpdateStatus } from './types';
 import { AccessDatasheet } from './components/AccessDatasheet';
 import { AccessTableDesign } from './components/AccessTableDesign';
-import { isSupabaseConfigured, loadCloudAdminUsers, signInCloud, signUpCloud, updateCloudPassword } from './services/supabase';
+import { isSupabaseConfigured, loadCloudAdminReviews, loadCloudAdminUsers, requestCloudPasswordReset, resendCloudConfirmation, signInCloud, signUpCloud, submitCloudReview, updateCloudPassword, type CloudReview } from './services/supabase';
 
 const BASE_RIBBON_TABS = ['File', 'Home', 'Create', 'External Data', 'Database Tools', 'Admin', 'Help'] as const;
 type RibbonTab = (typeof BASE_RIBBON_TABS)[number] | 'Table Fields';
+type AppTheme = 'aviation' | 'light' | 'dark';
 type AppUser = { email: string; role: string; accessToken?: string; refreshToken?: string };
-const REVIEW_RECIPIENT_EMAIL = 'captainsamay@gmail.com';
 
 export default function App() {
-  const [theme, setTheme] = useState<'light' | 'dark'>(() => localStorage.getItem('oa_theme') === 'dark' ? 'dark' : 'light');
+  const [theme, setTheme] = useState<AppTheme>(() => {
+    const saved = localStorage.getItem('oa_theme');
+    return saved === 'light' || saved === 'dark' || saved === 'aviation' ? saved : 'aviation';
+  });
   const [clockTime, setClockTime] = useState(() => new Date());
   const [ribbonTab, setRibbonTab] = useState<RibbonTab>('File');
   const [filePage, setFilePage] = useState<'Home' | 'New' | 'Open' | 'Info'>('Home');
@@ -32,15 +35,20 @@ export default function App() {
   const [navCollapsed, setNavCollapsed] = useState(false);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [statusMsg, setStatusMsg] = useState('Ready');
+  const [appVersion, setAppVersion] = useState('');
+  const [updateState, setUpdateState] = useState<UpdateStatus>({ status: 'idle' });
+  const [dismissedUpdate, setDismissedUpdate] = useState('');
   const [nameModal, setNameModal] = useState<{ title: string; value: string; onConfirm: (val: string) => Promise<void> } | null>(null);
   const [confirmModal, setConfirmModal] = useState<{ message: string; onConfirm: () => Promise<void> } | null>(null);
   const [usersModal, setUsersModal] = useState<boolean>(false);
   const [loginModal, setLoginModal] = useState<boolean>(false);
+  const [adminLoginMode, setAdminLoginMode] = useState(false);
   const [reviewModal, setReviewModal] = useState<boolean>(false);
   const [currentUser, setCurrentUser] = useState<AppUser | null>(null);
   const [changePwModal, setChangePwModal] = useState<boolean>(false);
   const [adminUnlocked, setAdminUnlocked] = useState<boolean>(false);
   const [adminUsers, setAdminUsers] = useState<any[]>([]);
+  const [adminReviews, setAdminReviews] = useState<CloudReview[]>([]);
   const [queryWizardOpen, setQueryWizardOpen] = useState<boolean>(false);
 
   useEffect(() => {
@@ -60,7 +68,62 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    let mounted = true;
+    void window.openAccess.getAppVersion().then((version) => { if (mounted) setAppVersion(version); }).catch(() => {});
+    void window.openAccess.getUpdateState().then((state) => { if (mounted) setUpdateState(state); }).catch(() => {});
+    const unsubscribe = window.openAccess.onUpdateState((state) => {
+      if (mounted) setUpdateState(state);
+    });
+    return () => { mounted = false; unsubscribe(); };
+  }, []);
+
+  const handleCheckForUpdates = async () => {
+    setUpdateState({ status: 'checking' });
+    try {
+      const result = await window.openAccess.checkForUpdates();
+      setUpdateState((current) => current.status === 'downloading' || current.status === 'downloaded' ? current : result);
+      if (result.status === 'development') setStatusMsg('Update checks are available in the installed application.');
+      else if (result.status === 'manual-install') setStatusMsg('For Linux .deb installs, download and install the latest .deb from GitHub Releases.');
+      else if (result.status === 'current') setStatusMsg(`No newer update is available for OpenAccess Studio ${appVersion ? `v${appVersion}` : ''}.`);
+      else if (result.status === 'available') setStatusMsg(`Version ${result.version} is available and will download automatically.`);
+      else if (result.status === 'error') setStatusMsg(`Update check failed: ${result.message || 'network or feed error'}`);
+    } catch (error: any) {
+      setUpdateState({ status: 'error', message: error?.message || 'Could not check for updates.' });
+      setStatusMsg(`Update check failed: ${error?.message || 'unknown error'}`);
+    }
+  };
+
+  const updateStatusLabel = updateState.status === 'checking' ? 'Checking for updates…'
+    : updateState.status === 'available' ? `Version ${updateState.version || ''} found; downloading…`
+    : updateState.status === 'downloading' ? `Downloading update · ${updateState.percent ?? 0}%`
+    : updateState.status === 'downloaded' ? `Version ${updateState.version || ''} is ready to install.`
+    : updateState.status === 'current' ? `OpenAccess Studio v${appVersion || ''} is up to date.`
+    : updateState.status === 'manual-install' ? 'Linux .deb updates are installed manually.'
+    : updateState.status === 'error' ? updateState.message || 'Update check failed.'
+    : updateState.status === 'development' ? 'Update checks run in installed builds.'
+    : '';
+  const updateNoticeKey = `${updateState.version || 'pending'}:${updateState.status === 'downloaded' ? 'ready' : 'download'}`;
+  const updateNoticeVisible = ['available', 'downloading', 'downloaded'].includes(updateState.status) && dismissedUpdate !== updateNoticeKey;
+
+  useEffect(() => {
     const onShortcut = (event: KeyboardEvent) => {
+      if (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === 'd') {
+        const target = event.target as HTMLElement | null;
+        if (target?.isContentEditable || target?.closest('input, textarea, select, [contenteditable="true"]')) return;
+        const tableTab = tabs.find((tab) => tab.id === activeTabId && (tab.type === 'table-datasheet' || tab.type === 'table-design'));
+        if (tableTab) {
+          event.preventDefault();
+          const nextType = tableTab.type === 'table-datasheet' ? 'table-design' : 'table-datasheet';
+          const nextTab: OpenTab = {
+            id: `${nextType === 'table-design' ? 'design' : 'data'}:${tableTab.name}`,
+            title: nextType === 'table-design' ? `${tableTab.name} (Design)` : tableTab.name,
+            type: nextType,
+            name: tableTab.name,
+          };
+          setTabs((previous) => previous.some((tab) => tab.id === nextTab.id) ? previous : [...previous, nextTab]);
+          setActiveTabId(nextTab.id);
+        }
+      }
       if (event.key === 'F11') {
         event.preventDefault();
         setNavCollapsed((collapsed) => !collapsed);
@@ -68,7 +131,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onShortcut);
     return () => window.removeEventListener('keydown', onShortcut);
-  }, []);
+  }, [tabs, activeTabId]);
 
   // 5-hour (18,000,000 ms) inactivity auto-lock
   useEffect(() => {
@@ -106,8 +169,12 @@ export default function App() {
     setAdminUsers(localUsers);
     let cloudUsers: any[] = [];
     if (isSupabaseConfigured && currentUser?.accessToken && currentUser.role === 'admin') {
-      const users = await loadCloudAdminUsers(currentUser.accessToken);
+      const [users, reviews] = await Promise.all([
+        loadCloudAdminUsers(currentUser.accessToken),
+        loadCloudAdminReviews(currentUser.accessToken)
+      ]);
       cloudUsers = users.map((user: any) => ({ ...user, username: `${user.email} (Cloud)`, role: 'user', cloud: true }));
+      setAdminReviews(reviews);
     }
     setAdminUsers([...cloudUsers, ...localUsers.map((user: any) => ({ ...user, cloud: false }))]);
   }, [dbInfo, currentUser]);
@@ -139,14 +206,18 @@ export default function App() {
   };
 
   const handleNewDb = async () => {
-    const info = await window.openAccess.createDatabase();
-    if (info) {
-      setDbInfo(info);
-      rememberDatabase(info);
-      setTabs([]);
-      setActiveTabId(null);
-      setRibbonTab('Home');
-      setStatusMsg(`Created ${info.name}`);
+    try {
+      const info = await window.openAccess.createDatabase();
+      if (info) {
+        setDbInfo(info);
+        rememberDatabase(info);
+        setTabs([]);
+        setActiveTabId(null);
+        setRibbonTab('Home');
+        setStatusMsg(`Created ${info.name}`);
+      }
+    } catch (error: any) {
+      setStatusMsg(`Could not create database: ${error?.message || 'unknown error'}`);
     }
   };
 
@@ -254,11 +325,17 @@ export default function App() {
             <button className="btn-sec" onClick={() => { setCurrentUser(null); setAdminUnlocked(false); }} title="Sign Out">{currentUser.email} (Sign Out)</button>
             </>
           ) : (
-            <button className="btn-sec" disabled={!dbInfo} onClick={() => setLoginModal(true)}><LogIn size={13} style={{ marginRight: 4, verticalAlign: 'middle' }} />Sign In</button>
+            <button className="btn-sec" disabled={!dbInfo} onClick={() => { setAdminLoginMode(false); setLoginModal(true); }}><LogIn size={13} style={{ marginRight: 4, verticalAlign: 'middle' }} />Sign In</button>
           )}
-          <button className="btn-sec" onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))} title="Toggle Theme">
-            {theme === 'light' ? <Moon size={14} /> : <Sun size={14} />}
-          </button>
+          <label className="theme-picker" title="Choose the application appearance">
+            <Plane size={14} aria-hidden="true" />
+            <span>Appearance</span>
+            <select aria-label="Application appearance" value={theme} onChange={(event) => setTheme(event.target.value as AppTheme)}>
+              <option value="aviation">Aviation Dark</option>
+              <option value="light">Classic Light</option>
+              <option value="dark">Classic Dark</option>
+            </select>
+          </label>
         </div>
       </div>
 
@@ -388,7 +465,7 @@ export default function App() {
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <Shield size={16} />
             {currentUser?.role !== 'admin' ? (
-              <><span>{isSupabaseConfigured ? 'Sign in with your Supabase administrator account to view cloud registrations and reviews.' : 'Admin sign-in is available after Supabase is configured.'}</span><button className="btn-accent" onClick={() => setLoginModal(true)}>Sign In</button></>
+              <><span>{isSupabaseConfigured ? 'Sign in with your verified Supabase administrator account to view cloud registrations and reviews.' : 'Admin sign-in is available after Supabase is configured.'}</span><button className="btn-accent" onClick={() => { setAdminLoginMode(true); setLoginModal(true); }}>Admin Sign In</button></>
             ) : (
               <>
                 <span style={{ fontWeight: 600, color: 'var(--accent)' }}>{adminUnlocked ? 'Admin access verified' : 'Administrator account signed in'}</span>
@@ -402,7 +479,15 @@ export default function App() {
         {ribbonTab === 'Help' && (
           <>
             <button className="ribbon-btn" disabled={!dbInfo} onClick={() => setReviewModal(true)}><Star size={16} />Leave Review</button>
-            <button className="ribbon-btn" onClick={() => setStatusMsg('OpenAccess Studio v1.0 — Created by Captain Samay')}><HelpCircle size={16} />About</button>
+            <button className="ribbon-btn" onClick={() => setStatusMsg(`OpenAccess Studio v${appVersion || '—'} · Created by Captain Samay`)}><HelpCircle size={16} />About</button>
+            <RibbonGroup label="Updates">
+              <button className="ribbon-btn" disabled={updateState.status === 'checking' || updateState.status === 'downloading'} onClick={() => void handleCheckForUpdates()}><RefreshCw size={16} />Check for Updates</button>
+              {updateState.status === 'downloaded' && <button className="ribbon-btn" onClick={async () => {
+                const installed = await window.openAccess.installUpdate();
+                if (!installed) setStatusMsg('No downloaded update is ready to install.');
+              }}><Download size={16} />Restart to Update</button>}
+              {updateStatusLabel && <span className="update-status" role="status">{updateStatusLabel}</span>}
+            </RibbonGroup>
           </>
         )}
       </div>
@@ -469,8 +554,9 @@ export default function App() {
                     <div key={t} className="nav-item" onDoubleClick={() => openTab({ id: `data:${t}`, title: t, type: 'table-datasheet', name: t })}>
                       <span>{t}</span>
                       <span style={{ display: 'flex', gap: 4 }}>
-                        <button className="btn-sec" style={{ padding: '1px 5px', fontSize: 11 }} onClick={() => openTab({ id: `design:${t}`, title: `${t} (Design)`, type: 'table-design', name: t })}>Design</button>
-                        <button className="btn-sec" style={{ padding: '1px 5px', fontSize: 11 }} onClick={() => {
+                        <button className="nav-open-button" title={`Open ${t} datasheet`} onClick={() => openTab({ id: `data:${t}`, title: t, type: 'table-datasheet', name: t })}><FolderOpen size={13} /><span>Open</span></button>
+                        <button className="btn-sec" title={`Design ${t}`} style={{ padding: '1px 5px', fontSize: 11 }} onClick={() => openTab({ id: `design:${t}`, title: `${t} (Design)`, type: 'table-design', name: t })}>Design</button>
+                        <button className="btn-sec" title={`Delete table ${t}`} aria-label={`Delete table ${t}`} style={{ padding: '1px 5px', fontSize: 11 }} onClick={() => {
                           setConfirmModal({
                             message: `Delete table "${t}"?`,
                             onConfirm: async () => { await window.openAccess.dropTable(t); closeTab(`data:${t}`); closeTab(`design:${t}`); await refreshDb(); }
@@ -488,7 +574,8 @@ export default function App() {
                       {items.map((o) => (
                         <div key={o.name} className="nav-item" onDoubleClick={() => openTab({ id: `${kind}:${o.name}`, title: o.name, type: kind, name: o.name })}>
                           <span>{o.name}</span>
-                          <button className="btn-sec" style={{ padding: '1px 5px', fontSize: 11 }} onClick={() => {
+                          <button className="nav-open-button" title={`Open ${o.name}`} onClick={() => openTab({ id: `${kind}:${o.name}`, title: o.name, type: kind, name: o.name })}><FolderOpen size={13} /><span>Open</span></button>
+                          <button className="btn-sec" title={`Delete ${kind} ${o.name}`} aria-label={`Delete ${kind} ${o.name}`} style={{ padding: '1px 5px', fontSize: 11 }} onClick={() => {
                             setConfirmModal({
                               message: `Delete ${kind} "${o.name}"?`,
                               onConfirm: async () => { await window.openAccess.deleteObject(kind, o.name); closeTab(`${kind}:${o.name}`); await refreshDb(); }
@@ -517,6 +604,32 @@ export default function App() {
             </div>
           )}
 
+          {isTableActive && activeTab && (
+            <div className="object-view-bar">
+              <div className="object-view-context">
+                <Table2 size={16} aria-hidden="true" />
+                <span>{activeTab.name}</span>
+                <span className="object-view-caption">Table views</span>
+              </div>
+              <div className="object-view-switch" role="toolbar" aria-label={`${activeTab.name} views`}>
+                <button
+                  type="button"
+                  className={`object-view-option ${activeTab.type === 'table-datasheet' ? 'active' : ''}`}
+                  aria-pressed={activeTab.type === 'table-datasheet'}
+                  title="View and edit table records (Ctrl+Shift+D)"
+                  onClick={() => openTab({ id: `data:${activeTab.name}`, title: activeTab.name, type: 'table-datasheet', name: activeTab.name })}
+                ><Table2 size={15} />Datasheet</button>
+                <button
+                  type="button"
+                  className={`object-view-option ${activeTab.type === 'table-design' ? 'active' : ''}`}
+                  aria-pressed={activeTab.type === 'table-design'}
+                  title="Edit field definitions and table properties (Ctrl+Shift+D)"
+                  onClick={() => openTab({ id: `design:${activeTab.name}`, title: `${activeTab.name} (Design)`, type: 'table-design', name: activeTab.name })}
+                ><Wrench size={15} />Design</button>
+              </div>
+            </div>
+          )}
+
           <div className="doc-content">
             {ribbonTab === 'Admin' && adminUnlocked && currentUser?.role === 'admin' ? (
               <div style={{ maxWidth: 900 }}>
@@ -524,10 +637,10 @@ export default function App() {
                   <img src="./brand-horizontal.svg" alt="OpenAccess Studio" style={{ height: 56, maxWidth: '100%' }} />
                   <div>
                     <h2 style={{ margin: 0 }}>Admin Dashboard</h2>
-                    <p style={{ margin: 0, color: 'var(--muted)' }}>Registered users and local accounts</p>
+                    <p style={{ margin: 0, color: 'var(--muted)' }}>Cloud registrations and reviews for OpenAccess Studio</p>
                   </div>
                 </div>
-                <h3>Registered People ({adminUsers.length})</h3>
+                <h3>Registered Users ({adminUsers.length})</h3>
                 <table className="grid-table" style={{ marginBottom: 20 }}>
                   <thead><tr><th>ID</th><th>Email ID</th><th>Role</th><th>Created At</th><th>Action</th></tr></thead>
                   <tbody>{adminUsers.map((u) => (
@@ -545,6 +658,22 @@ export default function App() {
                     </tr>
                   ))}</tbody>
                 </table>
+                <section className="admin-reviews-section">
+                  <h3>Reviews ({adminReviews.length})</h3>
+                  {adminReviews.length === 0 ? (
+                    <p style={{ color: 'var(--muted)' }}>No reviews have been submitted yet.</p>
+                  ) : (
+                    <div className="admin-reviews-list">
+                      {adminReviews.map((review) => (
+                        <article className="admin-review-card" key={review.id}>
+                          <header><strong>{'★'.repeat(review.rating)}{'☆'.repeat(5 - review.rating)}</strong><time dateTime={review.created_at}>{new Date(review.created_at).toLocaleString()}</time></header>
+                          <p>{review.comment}</p>
+                          <small>{review.email || 'Email not provided'}</small>
+                        </article>
+                      ))}
+                    </div>
+                  )}
+                </section>
               </div>
             ) : !dbInfo ? (
               <div className="welcome">
@@ -656,10 +785,26 @@ export default function App() {
         <UsersModal onClose={() => setUsersModal(false)} setStatus={setStatusMsg} />
       )}
       {loginModal && (
-        <LoginModal onClose={() => setLoginModal(false)} onLogin={(u) => { setCurrentUser(u); setAdminUnlocked(u.role === 'admin'); setLoginModal(false); setStatusMsg(`Signed in as ${u.email}`); }} />
+        <LoginModal adminOnly={adminLoginMode} onClose={() => setLoginModal(false)} onLogin={(u) => { setCurrentUser(u); setAdminUnlocked(u.role === 'admin'); setLoginModal(false); setStatusMsg(`Signed in as ${u.email}`); }} />
+      )}
+      {updateNoticeVisible && (
+        <aside className="update-notice" role="status" aria-live="polite">
+          <div className="update-notice-icon"><Download size={18} /></div>
+          <div className="update-notice-copy">
+            <strong>{updateState.status === 'downloaded' ? 'Update ready to install' : `OpenAccess Studio ${updateState.version ? `v${updateState.version}` : 'update'} is available`}</strong>
+            <span>{updateState.status === 'downloaded' ? 'Restart the app to finish installing the update.' : updateState.status === 'downloading' ? `Downloading automatically · ${updateState.percent ?? 0}%` : 'Downloading in the background. You can keep working.'}</span>
+            {updateState.status === 'downloading' && <progress max="100" value={updateState.percent ?? 0} />}
+          </div>
+          {updateState.status === 'downloaded' && <button className="btn-accent" onClick={async () => { await window.openAccess.installUpdate(); }}>Restart and Install</button>}
+          <button className="update-notice-close" aria-label="Dismiss update notice" title="Dismiss" onClick={() => setDismissedUpdate(updateNoticeKey)}><X size={16} /></button>
+        </aside>
       )}
       {reviewModal && (
-        <ReviewModal defaultEmail={currentUser?.email || ''} recipientEmail={REVIEW_RECIPIENT_EMAIL} onClose={() => setReviewModal(false)} onSubmitted={() => { setReviewModal(false); setStatusMsg('Review email prepared. Send it from your email app.'); }} />
+        <ReviewModal defaultEmail={currentUser?.email || ''} onClose={() => setReviewModal(false)} onSubmitted={() => {
+          setReviewModal(false);
+          setStatusMsg('Review submitted. Thank you for your feedback.');
+          if (adminUnlocked && currentUser?.role === 'admin') void loadAdminData().catch((error: any) => setStatusMsg(`Review submitted, but admin data could not refresh: ${error.message}`));
+        }} />
       )}
       {changePwModal && currentUser && (
         <ChangePasswordModal email={currentUser.email} accessToken={currentUser.accessToken} onClose={() => setChangePwModal(false)} onChanged={() => { setChangePwModal(false); setStatusMsg('Password updated'); }} />
@@ -765,12 +910,14 @@ function ChangePasswordModal({ email, accessToken, onClose, onChanged }: { email
   );
 }
 
-function LoginModal({ onClose, onLogin }: { onClose: () => void; onLogin: (u: AppUser) => void }) {
+function LoginModal({ adminOnly, onClose, onLogin }: { adminOnly: boolean; onClose: () => void; onLogin: (u: AppUser) => void }) {
   const [isRegister, setIsRegister] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [err, setErr] = useState('');
   const [cooldown, setCooldown] = useState(0);
+  const [resetBusy, setResetBusy] = useState(false);
+  const [needsEmailConfirmation, setNeedsEmailConfirmation] = useState(false);
 
   return (
     <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.45)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}>
@@ -780,8 +927,11 @@ function LoginModal({ onClose, onLogin }: { onClose: () => void; onLogin: (u: Ap
           e.preventDefault();
           if (cooldown > 0) return;
           setErr('');
+          setNeedsEmailConfirmation(false);
           try {
+            if (adminOnly && !isSupabaseConfigured) throw new Error('Cloud Admin sign-in is not configured in this build. Set the Supabase project URL and publishable key, then rebuild.');
             if (isSupabaseConfigured) {
+              if (adminOnly && isRegister) throw new Error('Use the existing verified administrator account. Registration is not available from Admin sign-in.');
               if (isRegister) {
                 const result = await signUpCloud(email, password);
                 if (result.emailConfirmationRequired) {
@@ -790,7 +940,12 @@ function LoginModal({ onClose, onLogin }: { onClose: () => void; onLogin: (u: Ap
                 }
                 if (result.session) onLogin(result.session);
               } else {
-                onLogin(await signInCloud(email, password));
+                const session = await signInCloud(email.trim(), password);
+                if (adminOnly && session.role !== 'admin') {
+                  setErr('Supabase accepted the sign-in, but this account has no admin role. Verify captainsamay@gmail.com, run the admin migration in this Supabase project, then sign out and sign in again so Supabase issues a fresh role token.');
+                  return;
+                }
+                onLogin(session);
               }
             } else if (isRegister) {
               await window.openAccess.createUser(email, password, 'user');
@@ -800,7 +955,15 @@ function LoginModal({ onClose, onLogin }: { onClose: () => void; onLogin: (u: Ap
               onLogin({ email: u.username, role: u.role });
             }
           } catch (ex: any) {
-            setErr(`${ex.message} Wait 3s...`);
+            const message = String(ex?.message || 'Sign-in failed.');
+            if (/email not confirmed|email_not_confirmed/i.test(message)) {
+              setNeedsEmailConfirmation(true);
+              setErr('This Supabase account has not confirmed its email yet. Resend the verification email, open its link, then sign in again.');
+            } else {
+              setErr(message.toLowerCase().includes('invalid login credentials')
+                ? 'Supabase rejected this email/password. Check the account password or use Forgot password below.'
+                : message);
+            }
             setCooldown(3);
             const timer = setInterval(() => {
               setCooldown((c) => {
@@ -813,16 +976,28 @@ function LoginModal({ onClose, onLogin }: { onClose: () => void; onLogin: (u: Ap
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12 }}>
           <img src="./app-icon.png" alt="Logo" style={{ height: 32, width: 32, objectFit: 'cover', borderRadius: 6 }} />
-          <h3 style={{ margin: 0 }}>{isRegister ? 'Create Account' : 'User Sign In'}</h3>
+          <h3 style={{ margin: 0 }}>{isRegister ? 'Create Account' : adminOnly ? 'Administrator Sign In' : 'User Sign In'}</h3>
         </div>
-        <p style={{ margin: '0 0 12px', color: 'var(--muted)', fontSize: 11 }}>{isSupabaseConfigured ? 'Account stored securely in Supabase Auth.' : 'Local account mode. Cloud account sync is not configured in this build.'}</p>
+        <p style={{ margin: '0 0 12px', color: 'var(--muted)', fontSize: 11 }}>{adminOnly ? 'Use the verified owner account configured for this Supabase project.' : isSupabaseConfigured ? 'Account stored securely in Supabase Auth.' : 'Local account mode. Cloud account sync is not configured in this build.'}</p>
         {err && <p style={{ color: '#c94f52', fontSize: 12 }}>{err}</p>}
+        {needsEmailConfirmation && <button type="button" className="login-reset-link" disabled={resetBusy || !email.trim()} onClick={async () => {
+          setResetBusy(true);
+          try { await resendCloudConfirmation(email.trim()); setErr('Verification email sent. Open the link in your inbox, then return here and sign in.'); setNeedsEmailConfirmation(false); }
+          catch (ex: any) { setErr(ex.message || 'Could not resend the verification email.'); }
+          finally { setResetBusy(false); }
+        }}>{resetBusy ? 'Sending verification email…' : 'Resend verification email'}</button>}
         <label style={{ display: 'block', marginBottom: 4 }}>Email ID</label>
         <input type="email" required style={{ width: '100%', marginBottom: 10 }} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" disabled={cooldown > 0} />
         <label style={{ display: 'block', marginBottom: 4 }}>Password</label>
         <input type="password" required style={{ width: '100%', marginBottom: 14 }} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Password" disabled={cooldown > 0} />
+        {!isRegister && isSupabaseConfigured && <button type="button" className="login-reset-link" disabled={resetBusy || !email.trim()} onClick={async () => {
+          setResetBusy(true); setErr('');
+          try { await requestCloudPasswordReset(email.trim()); setErr('If that account exists, Supabase sent a password reset email. Check your inbox and spam folder.'); }
+          catch (ex: any) { setErr(ex.message || 'Could not request a password reset.'); }
+          finally { setResetBusy(false); }
+        }}>{resetBusy ? 'Sending reset email…' : 'Forgot password? Send a reset email'}</button>}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <button type="button" className="btn-sec" onClick={() => setIsRegister((r) => !r)}>{isRegister ? 'Have an account? Sign In' : 'New user? Register'}</button>
+          {adminOnly ? <span /> : <button type="button" className="btn-sec" onClick={() => setIsRegister((r) => !r)}>{isRegister ? 'Have an account? Sign In' : 'New user? Register'}</button>}
           <div style={{ display: 'flex', gap: 8 }}>
             <button type="button" className="btn-sec" onClick={onClose}>Cancel</button>
             <button type="submit" className="btn-accent" disabled={cooldown > 0}>{cooldown > 0 ? `Wait ${cooldown}s` : (isRegister ? 'Register' : 'Sign In')}</button>
@@ -833,11 +1008,12 @@ function LoginModal({ onClose, onLogin }: { onClose: () => void; onLogin: (u: Ap
   );
 }
 
-function ReviewModal({ defaultEmail, recipientEmail, onClose, onSubmitted }: { defaultEmail: string; recipientEmail: string; onClose: () => void; onSubmitted: () => void }) {
+function ReviewModal({ defaultEmail, onClose, onSubmitted }: { defaultEmail: string; onClose: () => void; onSubmitted: () => void }) {
   const [email, setEmail] = useState(defaultEmail);
   const [rating, setRating] = useState(5);
   const [comment, setComment] = useState('');
   const [err, setErr] = useState('');
+  const [submitting, setSubmitting] = useState(false);
 
   return (
     <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.45)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}>
@@ -845,15 +1021,19 @@ function ReviewModal({ defaultEmail, recipientEmail, onClose, onSubmitted }: { d
         style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 8, padding: 22, width: 400 }}
         onSubmit={async (e) => {
           e.preventDefault();
+          if (submitting) return;
+          setSubmitting(true);
           try {
-            await window.openAccess.openReviewEmail({ email, rating, comment });
+            if (!isSupabaseConfigured) throw new Error('Reviews cannot be submitted because cloud storage is not configured in this build.');
+            await submitCloudReview({ email, rating, comment });
             onSubmitted();
           } catch (ex: any) { setErr(ex.message); }
+          finally { setSubmitting(false); }
         }}
       >
         <h3 style={{ margin: '0 0 12px' }}>Leave a Review</h3>
         {err && <p style={{ color: '#c94f52', fontSize: 12 }}>{err}</p>}
-        <p style={{ color: 'var(--muted)', fontSize: 12, margin: '0 0 10px' }}>Your email app will open with this review addressed to {recipientEmail}. You will need to press Send there.</p>
+        <p style={{ color: 'var(--muted)', fontSize: 12, margin: '0 0 10px' }}>Your review will be stored securely and visible to the OpenAccess Studio administrator.</p>
         <label style={{ display: 'block', marginBottom: 4 }}>Your email (optional)</label><input type="email" maxLength={254} style={{ width: '100%', marginBottom: 10 }} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" />
         <label style={{ display: 'block', marginBottom: 4 }}>Rating</label>
         <select style={{ width: '100%', marginBottom: 10 }} value={rating} onChange={(e) => setRating(Number(e.target.value))}>
@@ -863,7 +1043,7 @@ function ReviewModal({ defaultEmail, recipientEmail, onClose, onSubmitted }: { d
         <textarea rows={4} required maxLength={1500} style={{ width: '100%', marginBottom: 14 }} value={comment} onChange={(e) => setComment(e.target.value)} placeholder="Share your feedback..." />
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
           <button type="button" className="btn-sec" onClick={onClose}>Cancel</button>
-          <button type="submit" className="btn-accent">Prepare Email Draft</button>
+          <button type="submit" className="btn-accent" disabled={submitting}>{submitting ? 'Submitting…' : 'Submit Review'}</button>
         </div>
       </form>
     </div>

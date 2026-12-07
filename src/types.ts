@@ -36,10 +36,21 @@ export interface OpenTab {
   name: string;
 }
 
+export type UpdateStatus = {
+  status: 'idle' | 'checking' | 'available' | 'current' | 'downloading' | 'downloaded' | 'manual-install' | 'development' | 'error';
+  version?: string;
+  percent?: number;
+  message?: string;
+};
+
 declare global {
   interface Window {
     openAccess: {
-      openReviewEmail: (review: { email?: string; rating: number; comment: string }) => Promise<{ recipient: string }>;
+      getAppVersion: () => Promise<string>;
+      getUpdateState: () => Promise<UpdateStatus>;
+      checkForUpdates: () => Promise<UpdateStatus>;
+      installUpdate: () => Promise<boolean>;
+      onUpdateState: (callback: (state: UpdateStatus) => void) => () => void;
       createDatabase: (p?: string) => Promise<DbInfo | null>;
       openDatabase: (p?: string) => Promise<DbInfo | null>;
       closeDatabase: () => Promise<boolean>;
@@ -50,6 +61,7 @@ declare global {
       dropTable: (n: string) => Promise<boolean>;
       renameTable: (o: string, n: string) => Promise<boolean>;
       getRows: (n: string, l?: number) => Promise<Record<string, any>[]>;
+      getDatasheetPage: (n: string, l: number, o: number, s?: string, a?: boolean, f?: string) => Promise<{ rows: Record<string, any>[]; total: number; limit: number; offset: number; sortBy: string; sortAsc: boolean; filter: string }>;
       getReportPage: (n: string, l: number, o: number, s?: string) => Promise<{ rows: Record<string, any>[]; total: number; limit: number; offset: number }>;
       insertRow: (n: string, r: Record<string, any>) => Promise<{ lastInsertRowid: number }>;
       updateRow: (n: string, id: number, p: Record<string, any>) => Promise<{ changes: number }>;

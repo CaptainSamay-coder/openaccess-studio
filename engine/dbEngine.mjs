@@ -39,22 +39,59 @@ export class OpenAccessEngine {
   }
 
   createDatabase(filePath) {
-    this.closeDatabase();
-    fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-    this.db = new DatabaseSync(filePath);
+    if (typeof filePath !== 'string' || !filePath.trim()) throw new Error('Choose a database file path.');
+    const targetPath = path.resolve(filePath);
+    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+    let reservation;
+    try {
+      // Reserve the path atomically. Never replace an existing database or file.
+      reservation = fs.openSync(targetPath, 'wx');
+      fs.closeSync(reservation);
+      reservation = undefined;
+    } catch (error) {
+      if (reservation !== undefined) {
+        try { fs.closeSync(reservation); } catch {}
+        try { fs.unlinkSync(targetPath); } catch {}
+      }
+      if (error?.code === 'EEXIST') throw new Error(`A file already exists at “${targetPath}”. Choose a different name; existing files are never overwritten.`);
+      throw error;
+    }
+
+    let createdDb;
+    try {
+      createdDb = new DatabaseSync(targetPath);
+      return this._activateDatabase(targetPath, createdDb);
+    } catch (error) {
+      if (createdDb && this.db === createdDb) {
+        try { createdDb.close(); } catch {}
+      }
+      try { fs.unlinkSync(targetPath); } catch {}
+      throw error;
+    }
+  }
+
+  _activateDatabase(filePath, nextDb) {
+    const previousDb = this.db;
+    const previousPath = this.dbPath;
+    this.db = nextDb;
     this.dbPath = filePath;
-    this._initSystemTables();
-    return this.getDatabaseInfo();
+    try {
+      this._initSystemTables();
+      const info = this.getDatabaseInfo();
+      if (previousDb && previousDb !== nextDb) previousDb.close();
+      return info;
+    } catch (error) {
+      this.db = previousDb;
+      this.dbPath = previousPath;
+      try { nextDb.close(); } catch {}
+      throw error;
+    }
   }
 
   openDatabase(filePath) {
     if (!fs.existsSync(filePath)) throw new Error(`Database file not found: ${filePath}`);
-    this.closeDatabase();
-    this.db = new DatabaseSync(filePath);
-    this.dbPath = filePath;
-    this._initSystemTables();
-    return this.getDatabaseInfo();
+    const nextDb = new DatabaseSync(filePath);
+    return this._activateDatabase(filePath, nextDb);
   }
 
   closeDatabase() {
@@ -345,6 +382,28 @@ export class OpenAccessEngine {
     const total = Number(this.db.prepare(`SELECT COUNT(*) AS total FROM ${quotedTable}`).get().total);
     const rows = this.db.prepare(`SELECT rowid AS _rowid_, * FROM ${quotedTable}${sort} LIMIT ? OFFSET ?`).all(safeLimit, safeOffset);
     return { rows, total, limit: safeLimit, offset: safeOffset };
+  }
+
+  getDatasheetPage(tableName, limit = 200, offset = 0, sortBy = '', sortAsc = true, filter = '') {
+    this._ensureOpen();
+    const quotedTable = this._quoteIdent(tableName);
+    const schema = this.getTableSchema(tableName);
+    const safeLimit = Math.max(1, Math.min(500, Number(limit) || 200));
+    const safeOffset = Math.max(0, Math.trunc(Number(offset) || 0));
+    const needle = String(filter ?? '').trim().toLocaleLowerCase();
+    const predicate = needle
+      ? schema.map((field) => `instr(lower(coalesce(CAST(${this._quoteIdent(field.name)} AS TEXT), '')), ?) > 0`).join(' OR ')
+      : '';
+    const whereSql = predicate ? ` WHERE (${predicate})` : '';
+    const filterParams = needle ? schema.map(() => needle) : [];
+    const total = Number(this.db.prepare(`SELECT COUNT(*) AS total FROM ${quotedTable}${whereSql}`).get(...filterParams).total);
+    const sortField = schema.find((field) => field.name === sortBy);
+    const sortSql = sortField
+      ? ` ORDER BY ${this._quoteIdent(sortField.name)} COLLATE NOCASE ${sortAsc ? 'ASC' : 'DESC'}, rowid ASC`
+      : ' ORDER BY rowid ASC';
+    const rows = this.db.prepare(`SELECT rowid AS _rowid_, * FROM ${quotedTable}${whereSql}${sortSql} LIMIT ? OFFSET ?`)
+      .all(...filterParams, safeLimit, safeOffset);
+    return { rows, total, limit: safeLimit, offset: safeOffset, sortBy: sortField?.name || '', sortAsc: Boolean(sortAsc), filter: needle };
   }
 
   insertRow(tableName, row) {

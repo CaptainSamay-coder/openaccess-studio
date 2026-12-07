@@ -1,7 +1,15 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('openAccess', {
-  openReviewEmail: (review) => ipcRenderer.invoke('feedback:open-review-email', review),
+  getAppVersion: () => ipcRenderer.invoke('app:get-version'),
+  getUpdateState: () => ipcRenderer.invoke('app:get-update-state'),
+  checkForUpdates: () => ipcRenderer.invoke('app:check-updates'),
+  installUpdate: () => ipcRenderer.invoke('app:install-update'),
+  onUpdateState: (callback) => {
+    const listener = (_event, state) => callback(state);
+    ipcRenderer.on('app:update-state', listener);
+    return () => ipcRenderer.removeListener('app:update-state', listener);
+  },
   createDatabase: (p) => ipcRenderer.invoke('db:create', p),
   openDatabase: (p) => ipcRenderer.invoke('db:open', p),
   closeDatabase: () => ipcRenderer.invoke('db:close'),
@@ -12,6 +20,7 @@ contextBridge.exposeInMainWorld('openAccess', {
   dropTable: (n) => ipcRenderer.invoke('db:dropTable', n),
   renameTable: (o, n) => ipcRenderer.invoke('db:renameTable', o, n),
   getRows: (n, l) => ipcRenderer.invoke('db:getRows', n, l),
+  getDatasheetPage: (n, l, o, s, a, f) => ipcRenderer.invoke('db:getDatasheetPage', n, l, o, s, a, f),
   getReportPage: (n, l, o, s) => ipcRenderer.invoke('db:getReportPage', n, l, o, s),
   insertRow: (n, r) => ipcRenderer.invoke('db:insertRow', n, r),
   updateRow: (n, id, p) => ipcRenderer.invoke('db:updateRow', n, id, p),

@@ -1,5 +1,5 @@
--- Cloud profiles for OpenAccess Studio. Reviews are sent through the user's email app.
--- User credentials stay in Supabase Auth; this schema never stores passwords.
+-- Register Supabase Auth users for the OpenAccess Studio admin portal.
+-- Only the verified owner address receives the admin claim. No passwords are stored here.
 
 create table if not exists public.openaccess_profiles (
   id uuid primary key references auth.users(id) on delete cascade,
@@ -7,8 +7,6 @@ create table if not exists public.openaccess_profiles (
   created_at timestamptz not null default now()
 );
 
--- Only a verified account for the project owner's address receives the admin claim.
--- The address is kept in this server-side migration, not in the distributed app.
 create or replace function public.oa_assign_owner_admin_role()
 returns trigger
 language plpgsql
@@ -35,7 +33,8 @@ create trigger oa_assign_owner_admin_role_update
 before update on auth.users
 for each row execute function public.oa_assign_owner_admin_role();
 
--- Also promote the owner if the verified Auth account already exists.
+-- Promote an existing verified owner account, if present. Sign out and back in
+-- after applying this migration so Supabase issues a token with the new claim.
 update auth.users
 set raw_app_meta_data = coalesce(raw_app_meta_data, '{}'::jsonb) || '{"role":"admin"}'::jsonb
 where lower(email) = 'captainsamay@gmail.com'
@@ -82,5 +81,3 @@ drop policy if exists "Users read own profile or admin reads all" on public.open
 create policy "Users read own profile or admin reads all"
 on public.openaccess_profiles for select to authenticated
 using (id = (select auth.uid()) or (select public.oa_is_admin()));
-
-

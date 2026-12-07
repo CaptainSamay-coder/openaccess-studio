@@ -40,6 +40,18 @@ export async function signInCloud(email: string, password: string): Promise<Clou
   return toSession(result, email);
 }
 
+export async function requestCloudPasswordReset(email: string): Promise<void> {
+  await request<unknown>('/auth/v1/recover', {
+    method: 'POST', body: JSON.stringify({ email, gotrue_meta_security: {} })
+  });
+}
+
+export async function resendCloudConfirmation(email: string): Promise<void> {
+  await request<unknown>('/auth/v1/resend', {
+    method: 'POST', body: JSON.stringify({ type: 'signup', email })
+  });
+}
+
 export async function signUpCloud(email: string, password: string): Promise<{ session: CloudSession | null; emailConfirmationRequired: boolean }> {
   const result = await request<AuthResponse>('/auth/v1/signup', {
     method: 'POST', body: JSON.stringify({ email, password })
@@ -50,6 +62,30 @@ export async function signUpCloud(email: string, password: string): Promise<{ se
 
 export async function loadCloudAdminUsers(accessToken: string): Promise<any[]> {
   return request<any[]>('/rest/v1/openaccess_profiles?select=id,email,created_at&order=created_at.desc', {}, accessToken);
+}
+
+export type CloudReview = {
+  id: number;
+  email: string | null;
+  rating: number;
+  comment: string;
+  created_at: string;
+};
+
+export async function submitCloudReview(review: { email?: string; rating: number; comment: string }): Promise<void> {
+  await request<unknown>('/rest/v1/openaccess_reviews', {
+    method: 'POST',
+    headers: { Prefer: 'return=minimal' },
+    body: JSON.stringify({
+      email: review.email?.trim() || null,
+      rating: review.rating,
+      comment: review.comment.trim()
+    })
+  });
+}
+
+export async function loadCloudAdminReviews(accessToken: string): Promise<CloudReview[]> {
+  return request<CloudReview[]>('/rest/v1/openaccess_reviews?select=id,email,rating,comment,created_at&order=created_at.desc', {}, accessToken);
 }
 
 export async function updateCloudPassword(accessToken: string, password: string): Promise<void> {

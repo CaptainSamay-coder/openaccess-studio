@@ -7,7 +7,11 @@ const { spawn } = require('node:child_process');
 
 let engine = null;
 let mainWindow = null;
-const reviewRecipientEmail = 'captainsamay@gmail.com';
+let updateCheckPromise = null;
+let updateTimer = null;
+let updateDownloaded = false;
+let pendingUpdateVersion = '';
+let lastUpdateState = { status: 'idle' };
 const appUserModelId = 'com.captainsamay.openaccessstudio';
 const appIconPng = path.join(__dirname, '..', 'public', 'app-icon.png');
 const appIconIco = path.join(__dirname, '..', 'public', 'app-icon.ico');
@@ -83,22 +87,56 @@ function createWindow() {
   }
 }
 
+function publishUpdateState(state) {
+  lastUpdateState = state;
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('app:update-state', state);
+}
+
+function canUseAutoUpdater() {
+  return process.platform === 'win32' || (process.platform === 'linux' && Boolean(process.env.APPIMAGE));
+}
+
+async function checkForUpdates() {
+  if (!app.isPackaged) return { status: 'development' };
+  if (!canUseAutoUpdater()) return { status: 'manual-install' };
+  if (updateCheckPromise) return updateCheckPromise;
+
+  updateCheckPromise = autoUpdater.checkForUpdates().then((result) => {
+    if (!result) return { status: 'checking' };
+    return {
+      status: result.isUpdateAvailable ? 'available' : 'current',
+      version: result.isUpdateAvailable ? result.updateInfo?.version : app.getVersion(),
+    };
+  }).catch((error) => ({ status: 'error', message: error?.message || 'Could not check for updates.' }))
+    .finally(() => { updateCheckPromise = null; });
+  return updateCheckPromise;
+}
+
+function startUpdateChecks() {
+  if (!app.isPackaged || !canUseAutoUpdater()) return;
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.on('checking-for-update', () => publishUpdateState({ status: 'checking' }));
+  autoUpdater.on('update-available', (info) => {
+    pendingUpdateVersion = info.version || '';
+    publishUpdateState({ status: 'available', version: pendingUpdateVersion });
+  });
+  autoUpdater.on('update-not-available', () => publishUpdateState({ status: 'current', version: app.getVersion() }));
+  autoUpdater.on('download-progress', (progress) => publishUpdateState({ status: 'downloading', version: pendingUpdateVersion, percent: Math.round(progress.percent) }));
+  autoUpdater.on('update-downloaded', (info) => {
+    updateDownloaded = true;
+    pendingUpdateVersion = info.version || pendingUpdateVersion;
+    publishUpdateState({ status: 'downloaded', version: pendingUpdateVersion });
+  });
+  autoUpdater.on('error', (error) => publishUpdateState({ status: 'error', message: error?.message || 'The update check failed.' }));
+
+  void checkForUpdates();
+  updateTimer = setInterval(() => { void checkForUpdates(); }, 6 * 60 * 60 * 1000);
+  updateTimer.unref?.();
+}
+
 app.whenReady().then(async () => {
   await initEngine();
-
-  ipcMain.handle('feedback:open-review-email', async (_event, review) => {
-    const rating = Number(review?.rating);
-    const email = String(review?.email || '').trim().slice(0, 254);
-    const comment = String(review?.comment || '').trim();
-    if (!Number.isInteger(rating) || rating < 1 || rating > 5) throw new Error('Choose a rating between 1 and 5 stars.');
-    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('Enter a valid email address or leave it blank.');
-    if (!comment || comment.length > 1500) throw new Error('Write a review of up to 1,500 characters.');
-    const subject = `OpenAccess Studio review (${rating}/5)`;
-    const body = `Rating: ${rating}/5\nFrom: ${email || 'Not provided'}\n\n${comment}`;
-    const mailto = `mailto:${reviewRecipientEmail}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
-    await shell.openExternal(mailto);
-    return { recipient: reviewRecipientEmail };
-  });
 
   ipcMain.handle('db:create', async (_e, filePath) => {
     if (!filePath) {
@@ -148,6 +186,15 @@ app.whenReady().then(async () => {
     return engine.openDatabase(filePath);
   });
 
+  ipcMain.handle('app:get-version', () => app.getVersion());
+  ipcMain.handle('app:get-update-state', () => lastUpdateState);
+  ipcMain.handle('app:check-updates', () => checkForUpdates());
+  ipcMain.handle('app:install-update', () => {
+    if (!updateDownloaded || !canUseAutoUpdater()) return false;
+    autoUpdater.quitAndInstall(false, true);
+    return true;
+  });
+
   ipcMain.handle('db:close', () => { engine.closeDatabase(); return true; });
   ipcMain.handle('db:info', () => engine.getDatabaseInfo());
   ipcMain.handle('db:createTable', (_e, name, fields) => engine.createTable(name, fields));
@@ -156,6 +203,7 @@ app.whenReady().then(async () => {
   ipcMain.handle('db:dropTable', (_e, name) => { engine.dropTable(name); return true; });
   ipcMain.handle('db:renameTable', (_e, oldName, newName) => { engine.renameTable(oldName, newName); return true; });
   ipcMain.handle('db:getRows', (_e, name, limit) => engine.getRows(name, limit));
+  ipcMain.handle('db:getDatasheetPage', (_e, name, limit, offset, sortBy, sortAsc, filter) => engine.getDatasheetPage(name, limit, offset, sortBy, sortAsc, filter));
   ipcMain.handle('db:getReportPage', (_e, name, limit, offset, sortBy) => engine.getReportPage(name, limit, offset, sortBy));
   ipcMain.handle('db:insertRow', (_e, name, row) => engine.insertRow(name, row));
   ipcMain.handle('db:updateRow', (_e, name, rowid, patch) => engine.updateRow(name, rowid, patch));
@@ -279,12 +327,11 @@ app.whenReady().then(async () => {
   });
 
   createWindow();
-  if (app.isPackaged) {
-    autoUpdater.checkForUpdatesAndNotify().catch(() => {});
-  }
+  startUpdateChecks();
 });
 
 app.on('window-all-closed', () => {
+  if (updateTimer) clearInterval(updateTimer);
   if (engine) engine.closeDatabase();
   if (process.platform !== 'darwin') app.quit();
 });

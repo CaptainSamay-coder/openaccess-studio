@@ -1,57 +1,85 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Key, Trash2 } from 'lucide-react';
 import type { FieldDef } from '../types';
 
 const ROW_HEIGHT = 28;
+const PAGE_SIZE = 200;
 const VISIBLE_COUNT = 22;
 
 export const AccessDatasheet = React.memo(function AccessDatasheet({ tableName, setStatus }: { tableName: string; setStatus: (s: string) => void }) {
   const [schema, setSchema] = useState<FieldDef[]>([]);
   const [rows, setRows] = useState<Record<string, any>[]>([]);
   const [newRow, setNewRow] = useState<Record<string, any>>({});
-  const [filter, setFilter] = useState('');
   const [filterInput, setFilterInput] = useState('');
-  const [sortCol, setSortCol] = useState<string | null>(null);
+  const [filter, setFilter] = useState('');
+  const [sortCol, setSortCol] = useState('');
   const [sortAsc, setSortAsc] = useState(true);
   const [colWidths, setColWidths] = useState<Record<string, number>>({});
-  const [activeRowIdx, setActiveRowIdx] = useState<number>(0);
+  const [page, setPage] = useState(0);
+  const [totalRows, setTotalRows] = useState(0);
+  const [activeRowIdx, setActiveRowIdx] = useState(0);
   const [scrollTop, setScrollTop] = useState(0);
+  const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const scrollFrameRef = useRef<number | null>(null);
+  const pendingScrollTopRef = useRef(0);
 
-  const load = async () => {
+  const loadPage = useCallback(async (targetPage: number) => {
+    setLoading(true);
     setErrorMsg(null);
-    setSchema(await window.openAccess.getTableSchema(tableName));
-    setRows(await window.openAccess.getRows(tableName, 5000));
-  };
-  useEffect(() => { load(); }, [tableName]);
+    try {
+      const result = await window.openAccess.getDatasheetPage(tableName, PAGE_SIZE, targetPage * PAGE_SIZE, sortCol, sortAsc, filter);
+      const lastPage = Math.max(0, Math.ceil(result.total / PAGE_SIZE) - 1);
+      setTotalRows(result.total);
+      if (targetPage > lastPage) {
+        setPage(lastPage);
+        return;
+      }
+      setRows(result.rows);
+      setActiveRowIdx((current) => result.rows.length ? Math.min(current, result.rows.length - 1) : 0);
+    } catch (error: any) {
+      setErrorMsg(error?.message || 'Could not load table records.');
+    } finally {
+      setLoading(false);
+    }
+  }, [tableName, sortCol, sortAsc, filter]);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => setFilter(filterInput), 140);
+    let current = true;
+    window.openAccess.getTableSchema(tableName).then((fields) => {
+      if (current) setSchema(fields);
+    }).catch((error: any) => {
+      if (current) setErrorMsg(error?.message || 'Could not load the table design.');
+    });
+    return () => { current = false; };
+  }, [tableName]);
+
+  useEffect(() => { void loadPage(page); }, [loadPage, page]);
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setFilter(filterInput.trim());
+      setPage(0);
+      setActiveRowIdx(0);
+    }, 180);
     return () => window.clearTimeout(timer);
   }, [filterInput]);
+  useEffect(() => {
+    setScrollTop(0);
+    if (containerRef.current) containerRef.current.scrollTop = 0;
+  }, [page, filter, sortCol, sortAsc]);
+  useEffect(() => () => {
+    if (scrollFrameRef.current !== null) window.cancelAnimationFrame(scrollFrameRef.current);
+  }, []);
 
-  const filtered = useMemo(() => {
-    const needle = filter.trim().toLocaleLowerCase();
-    return rows.filter((r) => !needle || Object.values(r).some((v) => String(v ?? '').toLocaleLowerCase().includes(needle)));
-  }, [rows, filter]);
-  const sorted = useMemo(() => sortCol
-    ? [...filtered].sort((a, b) => {
-        const av = String(a[sortCol] ?? '');
-        const bv = String(b[sortCol] ?? '');
-        return sortAsc ? av.localeCompare(bv, undefined, { numeric: true }) : bv.localeCompare(av, undefined, { numeric: true });
-      })
-    : filtered, [filtered, sortCol, sortAsc]);
-
+  const pageCount = Math.max(1, Math.ceil(totalRows / PAGE_SIZE));
   const startIdx = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - 3);
-  const endIdx = Math.min(sorted.length, startIdx + VISIBLE_COUNT + 6);
-  const visibleRows = sorted.slice(startIdx, endIdx);
+  const endIdx = Math.min(rows.length, startIdx + VISIBLE_COUNT + 6);
+  const visibleRows = rows.slice(startIdx, endIdx);
 
   const startResize = (colName: string, startX: number) => {
     const startW = colWidths[colName] || 150;
-    const onMove = (e: MouseEvent) => {
-      setColWidths((w) => ({ ...w, [colName]: Math.max(70, startW + (e.clientX - startX)) }));
-    };
+    const onMove = (e: MouseEvent) => setColWidths((widths) => ({ ...widths, [colName]: Math.max(70, startW + (e.clientX - startX)) }));
     const onUp = () => {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
@@ -60,150 +88,163 @@ export const AccessDatasheet = React.memo(function AccessDatasheet({ tableName, 
     window.addEventListener('mouseup', onUp);
   };
 
-  const handleCellKeyDown = (e: React.KeyboardEvent<HTMLInputElement>, rIdx: number, cIdx: number) => {
-    if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      setActiveRowIdx(Math.min(sorted.length - 1, rIdx + 1));
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      setActiveRowIdx(Math.max(0, rIdx - 1));
-    } else if (e.key === 'Enter') {
-      (e.target as HTMLInputElement).blur();
-    } else if (e.key === 'Tab' && cIdx === schema.length - 1) {
-      setActiveRowIdx(Math.min(sorted.length - 1, rIdx + 1));
+  const handleCellKeyDown = (event: React.KeyboardEvent<HTMLInputElement>, rowIdx: number, colIdx: number) => {
+    if (event.key === 'ArrowDown' && rowIdx < rows.length - 1) {
+      event.preventDefault();
+      setActiveRowIdx(rowIdx + 1);
+    } else if (event.key === 'ArrowDown' && page < pageCount - 1) {
+      event.preventDefault();
+      setPage((current) => current + 1);
+      setActiveRowIdx(0);
+    } else if (event.key === 'ArrowUp' && rowIdx > 0) {
+      event.preventDefault();
+      setActiveRowIdx(rowIdx - 1);
+    } else if (event.key === 'ArrowUp' && page > 0) {
+      event.preventDefault();
+      setPage((current) => current - 1);
+      setActiveRowIdx(PAGE_SIZE - 1);
+    } else if (event.key === 'Enter') {
+      (event.target as HTMLInputElement).blur();
+    } else if (event.key === 'Tab' && colIdx === schema.length - 1 && rowIdx === rows.length - 1 && page < pageCount - 1) {
+      setPage((current) => current + 1);
+      setActiveRowIdx(0);
     }
   };
 
+  const goToRecord = (recordIndex: number) => {
+    if (!totalRows) return;
+    const safeIndex = Math.max(0, Math.min(totalRows - 1, recordIndex));
+    setPage(Math.floor(safeIndex / PAGE_SIZE));
+    setActiveRowIdx(safeIndex % PAGE_SIZE);
+  };
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, gap: 8 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <h3 style={{ margin: 0 }}>{tableName}</h3>
-          <span style={{ fontSize: 12, color: 'var(--muted)' }}>{sorted.length} records</span>
+    <div className="datasheet-shell">
+      <div className="datasheet-toolbar">
+        <div className="datasheet-heading">
+          <h3>{tableName}</h3>
+          <span>{totalRows.toLocaleString()} {filter ? 'matching ' : ''}records{loading ? ' · Loading…' : ''}</span>
         </div>
-        <div style={{ display: 'flex', gap: 8 }}>
-          <input placeholder="Filter records..." value={filterInput} onChange={(e) => setFilterInput(e.target.value)} style={{ width: 220 }} />
-          <button className="btn-sec" onClick={load}>Refresh</button>
+        <div className="datasheet-tools">
+          <input aria-label="Filter all records" placeholder="Search all records…" value={filterInput} onChange={(event) => setFilterInput(event.target.value)} />
+          <button className="btn-sec" disabled={loading} onClick={() => void loadPage(page)}>Refresh</button>
         </div>
       </div>
 
-      {errorMsg && (
-        <div style={{ background: '#fde8e8', color: '#9b1c1c', padding: '6px 10px', borderRadius: 4, marginBottom: 8, fontSize: 12 }}>
-          {errorMsg}
-        </div>
-      )}
+      {errorMsg && <div className="datasheet-error" role="alert">{errorMsg}</div>}
 
       <div
         ref={containerRef}
-        onScroll={(e) => setScrollTop((e.target as HTMLDivElement).scrollTop)}
-        style={{ flex: 1, overflow: 'auto', border: '1px solid var(--border)', background: 'var(--surface)' }}
+        className="datasheet-grid-scroll"
+        onScroll={(event) => {
+          pendingScrollTopRef.current = (event.target as HTMLDivElement).scrollTop;
+          if (scrollFrameRef.current !== null) return;
+          scrollFrameRef.current = window.requestAnimationFrame(() => {
+            scrollFrameRef.current = null;
+            setScrollTop(pendingScrollTopRef.current);
+          });
+        }}
       >
-        <div style={{ minWidth: 'max-content' }}>
-          {/* Header */}
-          <div style={{ display: 'flex', position: 'sticky', top: 0, zIndex: 2, background: 'var(--surface-alt)', borderBottom: '2px solid var(--border)', fontWeight: 600 }}>
-            <div style={{ width: 42, padding: '5px 6px', borderRight: '1px solid var(--border)', textAlign: 'center', color: 'var(--muted)' }}>#</div>
-            {schema.map((f) => {
-              const w = colWidths[f.name] || 150;
+        <div className="datasheet-grid-width">
+          <div className="datasheet-grid-header">
+            <div className="datasheet-row-number">#</div>
+            {schema.map((field) => {
+              const width = colWidths[field.name] || 150;
+              const selected = sortCol === field.name;
               return (
-                <div key={f.name} style={{ width: w, position: 'relative', borderRight: '1px solid var(--border)', padding: '5px 8px', display: 'flex', alignItems: 'center', gap: 4, userSelect: 'none' }}>
-                  <span style={{ cursor: 'pointer', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} onClick={() => {
-                    if (sortCol === f.name) setSortAsc(!sortAsc);
-                    else { setSortCol(f.name); setSortAsc(true); }
+                <div key={field.name} className="datasheet-column-header" style={{ width }}>
+                  <button type="button" className="datasheet-sort" aria-label={`Sort by ${field.name}${selected ? (sortAsc ? ', ascending' : ', descending') : ''}`} title={`Sort by ${field.name}`} onClick={() => {
+                    setSortCol(field.name);
+                    setSortAsc(selected ? !sortAsc : true);
+                    setPage(0);
+                    setActiveRowIdx(0);
                   }}>
-                    {f.isPrimary && <Key size={11} style={{ marginRight: 4, color: '#c58b00' }} />}
-                    {f.name} {sortCol === f.name ? (sortAsc ? '↑' : '↓') : ''}
-                  </span>
-                  <div
-                    onMouseDown={(e) => startResize(f.name, e.clientX)}
-                    style={{ position: 'absolute', right: 0, top: 0, bottom: 0, width: 5, cursor: 'col-resize' }}
-                  />
+                    {field.isPrimary && <Key size={11} className="datasheet-primary-key" />}
+                    <span>{field.name}</span>{selected && <span aria-hidden="true">{sortAsc ? '↑' : '↓'}</span>}
+                  </button>
+                  <div className="datasheet-resize-handle" role="separator" aria-orientation="vertical" aria-label={`Resize ${field.name} column`} onMouseDown={(event) => startResize(field.name, event.clientX)} />
                 </div>
               );
             })}
-            <div style={{ width: 64, padding: '5px 6px', textAlign: 'center' }}>Del</div>
+            <div className="datasheet-delete-header">Delete</div>
           </div>
 
-          {/* Virtualized Spacer Top */}
           <div style={{ height: startIdx * ROW_HEIGHT }} />
-
-          {/* Visible Rows */}
-          {visibleRows.map((r, vIdx) => {
-            const rIdx = startIdx + vIdx;
-            const isActive = rIdx === activeRowIdx;
+          {visibleRows.map((row, visibleIndex) => {
+            const rowIndex = startIdx + visibleIndex;
+            const isActive = rowIndex === activeRowIdx;
+            const absoluteIndex = page * PAGE_SIZE + rowIndex;
             return (
-              <div
-                key={r._rowid_}
-                onClick={() => setActiveRowIdx(rIdx)}
-                style={{ display: 'flex', height: ROW_HEIGHT, borderBottom: '1px solid var(--border)', background: isActive ? 'rgba(164,55,58,0.06)' : 'transparent' }}
-              >
-                <div style={{ width: 42, borderRight: '1px solid var(--border)', background: 'var(--surface-alt)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 11, color: 'var(--muted)' }}>
-                  {isActive ? '▶' : rIdx + 1}
-                </div>
-                {schema.map((f, cIdx) => {
-                  const w = colWidths[f.name] || 150;
-                  return (
-                    <div key={f.name} style={{ width: w, borderRight: '1px solid var(--border)', display: 'flex' }}>
-                      <input
-                        style={{ width: '100%', border: 'none', background: 'transparent', padding: '2px 6px', outline: 'none' }}
-                        defaultValue={r[f.name] ?? ''}
-                        onKeyDown={(e) => handleCellKeyDown(e, rIdx, cIdx)}
-                        onBlur={async (e) => {
-                          if (String(r[f.name] ?? '') !== e.target.value) {
-                            try {
-                              setErrorMsg(null);
-                              await window.openAccess.updateRow(tableName, r._rowid_, { [f.name]: e.target.value });
-                              setStatus(`Saved row ${r._rowid_}`);
-                            } catch (err: any) {
-                              setErrorMsg(err.message);
-                              e.target.value = String(r[f.name] ?? '');
-                            }
-                          }
-                        }}
-                      />
-                    </div>
-                  );
-                })}
-                <div style={{ width: 64, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                  <button className="btn-sec" style={{ padding: '1px 6px' }} onClick={async () => {
-                    await window.openAccess.deleteRow(tableName, r._rowid_);
-                    await load();
-                    setStatus(`Deleted row ${r._rowid_}`);
-                  }}><Trash2 size={12} /></button>
+              <div key={row._rowid_} className={`datasheet-row ${isActive ? 'active' : ''}`} onClick={() => setActiveRowIdx(rowIndex)}>
+                <div className="datasheet-row-number">{isActive ? '▶' : (absoluteIndex + 1).toLocaleString()}</div>
+                {schema.map((field, columnIndex) => (
+                  <div key={field.name} className="datasheet-cell" style={{ width: colWidths[field.name] || 150 }}>
+                    <input
+                      aria-label={`${field.name}, record ${absoluteIndex + 1}`}
+                      defaultValue={row[field.name] ?? ''}
+                      onKeyDown={(event) => handleCellKeyDown(event, rowIndex, columnIndex)}
+                      onBlur={async (event) => {
+                        if (String(row[field.name] ?? '') === event.target.value) return;
+                        try {
+                          setErrorMsg(null);
+                          await window.openAccess.updateRow(tableName, row._rowid_, { [field.name]: event.target.value });
+                          setStatus(`Saved record ${absoluteIndex + 1}`);
+                          await loadPage(page);
+                        } catch (error: any) {
+                          setErrorMsg(error?.message || 'Could not save this field.');
+                          event.target.value = String(row[field.name] ?? '');
+                        }
+                      }}
+                    />
+                  </div>
+                ))}
+                <div className="datasheet-delete-cell">
+                  <button className="btn-sec" title={`Delete record ${absoluteIndex + 1}`} aria-label={`Delete record ${absoluteIndex + 1}`} onClick={async () => {
+                    try {
+                      await window.openAccess.deleteRow(tableName, row._rowid_);
+                      setStatus(`Deleted record ${absoluteIndex + 1}`);
+                      if (rows.length === 1 && page > 0) setPage((current) => current - 1);
+                      else await loadPage(page);
+                    } catch (error: any) {
+                      setErrorMsg(error?.message || 'Could not delete this record.');
+                    }
+                  }}><Trash2 size={13} /></button>
                 </div>
               </div>
             );
           })}
+          <div style={{ height: Math.max(0, (rows.length - endIdx) * ROW_HEIGHT) }} />
 
-          {/* Virtualized Spacer Bottom */}
-          <div style={{ height: Math.max(0, (sorted.length - endIdx) * ROW_HEIGHT) }} />
-
-          {/* New Record Row (*) */}
-          <div style={{ display: 'flex', height: ROW_HEIGHT, borderBottom: '1px solid var(--border)', background: 'var(--surface-alt)' }}>
-            <div style={{ width: 42, borderRight: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700, color: 'var(--accent)' }}>*</div>
-            {schema.map((f) => {
-              const w = colWidths[f.name] || 150;
-              return (
-                <div key={f.name} style={{ width: w, borderRight: '1px solid var(--border)', display: 'flex' }}>
-                  <input
-                    style={{ width: '100%', border: 'none', background: 'transparent', padding: '2px 6px', outline: 'none' }}
-                    placeholder={f.accessType === 'AutoNumber' ? '(New)' : f.name}
-                    disabled={f.accessType === 'AutoNumber'}
-                    value={newRow[f.name] ?? ''}
-                    onChange={(e) => setNewRow((p) => ({ ...p, [f.name]: e.target.value }))}
-                  />
-                </div>
-              );
-            })}
-            <div style={{ width: 64, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-              <button className="btn-accent" style={{ padding: '2px 8px', fontSize: 11 }} onClick={async () => {
+          <div className="datasheet-row datasheet-new-row">
+            <div className="datasheet-row-number">*</div>
+            {schema.map((field) => (
+              <div key={field.name} className="datasheet-cell" style={{ width: colWidths[field.name] || 150 }}>
+                <input
+                  aria-label={`New record, ${field.name}`}
+                  placeholder={field.accessType === 'AutoNumber' ? '(New)' : field.name}
+                  disabled={field.accessType === 'AutoNumber'}
+                  value={newRow[field.name] ?? ''}
+                  onChange={(event) => setNewRow((previous) => ({ ...previous, [field.name]: event.target.value }))}
+                />
+              </div>
+            ))}
+            <div className="datasheet-delete-cell">
+              <button className="btn-accent" disabled={loading} onClick={async () => {
                 try {
                   setErrorMsg(null);
                   await window.openAccess.insertRow(tableName, newRow);
                   setNewRow({});
-                  await load();
+                  const lastPage = Math.floor(totalRows / PAGE_SIZE);
+                  setPage(lastPage);
+                  setActiveRowIdx(0);
+                  // When the new row fits on the current page (especially the first
+                  // record, where page remains 0), changing `page` does not trigger
+                  // the page-loading effect. Refresh explicitly so the inserted row
+                  // and updated record count appear immediately.
+                  if (lastPage === page) await loadPage(lastPage);
                   setStatus('Inserted new record');
-                } catch (err: any) {
-                  setErrorMsg(err.message);
+                } catch (error: any) {
+                  setErrorMsg(error?.message || 'Could not add this record.');
                 }
               }}>Add</button>
             </div>
@@ -211,13 +252,21 @@ export const AccessDatasheet = React.memo(function AccessDatasheet({ tableName, 
         </div>
       </div>
 
-      {/* Access-style Record Navigation Footer */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 4px', fontSize: 12, color: 'var(--muted)' }}>
-        <button className="btn-sec" style={{ padding: '2px 6px' }} onClick={() => setActiveRowIdx(0)}>|◀</button>
-        <button className="btn-sec" style={{ padding: '2px 6px' }} onClick={() => setActiveRowIdx((i) => Math.max(0, i - 1))}>◀</button>
-        <span>Record {sorted.length > 0 ? activeRowIdx + 1 : 0} of {sorted.length}</span>
-        <button className="btn-sec" style={{ padding: '2px 6px' }} onClick={() => setActiveRowIdx((i) => Math.min(sorted.length - 1, i + 1))}>▶</button>
-        <button className="btn-sec" style={{ padding: '2px 6px' }} onClick={() => setActiveRowIdx(Math.max(0, sorted.length - 1))}>▶|</button>
+      <div className="datasheet-footer">
+        <div className="datasheet-record-nav">
+          <button className="btn-sec" disabled={!totalRows} title="First record" onClick={() => goToRecord(0)}>|◀</button>
+          <button className="btn-sec" disabled={!totalRows || (page === 0 && activeRowIdx === 0)} title="Previous record" onClick={() => goToRecord(page * PAGE_SIZE + activeRowIdx - 1)}>◀</button>
+          <span>Record {totalRows ? (page * PAGE_SIZE + activeRowIdx + 1).toLocaleString() : 0} of {totalRows.toLocaleString()}</span>
+          <button className="btn-sec" disabled={!totalRows || page * PAGE_SIZE + activeRowIdx >= totalRows - 1} title="Next record" onClick={() => goToRecord(page * PAGE_SIZE + activeRowIdx + 1)}>▶</button>
+          <button className="btn-sec" disabled={!totalRows} title="Last record" onClick={() => goToRecord(totalRows - 1)}>▶|</button>
+        </div>
+        <div className="datasheet-page-nav" aria-label="Datasheet pages">
+          <button className="btn-sec" disabled={page === 0 || loading} title="First page" onClick={() => { setPage(0); setActiveRowIdx(0); }}>«</button>
+          <button className="btn-sec" disabled={page === 0 || loading} title="Previous page" onClick={() => { setPage((current) => Math.max(0, current - 1)); setActiveRowIdx(0); }}>‹</button>
+          <span>Page {page + 1} of {pageCount}</span>
+          <button className="btn-sec" disabled={page >= pageCount - 1 || loading} title="Next page" onClick={() => { setPage((current) => Math.min(pageCount - 1, current + 1)); setActiveRowIdx(0); }}>›</button>
+          <button className="btn-sec" disabled={page >= pageCount - 1 || loading} title="Last page" onClick={() => { setPage(pageCount - 1); setActiveRowIdx(0); }}>»</button>
+        </div>
       </div>
     </div>
   );

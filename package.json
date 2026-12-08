@@ -1,16 +1,18 @@
 {
   "name": "openaccess-studio",
-  "version": "1.0.3",
-  "description": "OpenAccess Studio - Independent Microsoft Access alternative built with Electron, React, TypeScript, and SQLite",
+  "version": "1.0.4",
+  "description": "OpenAccess Studio - Independent desktop database application with Microsoft Access database support",
   "author": "Captain Samay <samay@example.com>",
   "homepage": "https://github.com/CaptainSamay-coder/openaccess-studio",
   "main": "electron/main.cjs",
   "type": "module",
   "scripts": {
     "dev:vite": "node ./node_modules/vite/bin/vite.js",
-    "build": "node ./node_modules/typescript/bin/tsc && node ./node_modules/vite/bin/vite.js build",
+    "build": "npm run build:access-engine && npm run build:java-runtime && node ./node_modules/typescript/bin/tsc && node ./node_modules/vite/bin/vite.js build",
     "start": "npm run build && node ./scripts/start-electron.mjs",
-    "test": "vitest run",
+    "build:access-engine": "node ./scripts/build-access-engine.mjs",
+    "build:java-runtime": "node ./scripts/build-java-runtime.mjs",
+    "test": "node ./node_modules/vitest/vitest.mjs run",
     "build:win": "node ./node_modules/electron-builder/cli.js --win nsis --publish never",
     "build:store": "node ./node_modules/electron-builder/cli.js --win appx",
     "build:linux": "node ./node_modules/electron-builder/cli.js --linux"
@@ -31,7 +33,12 @@
       "electron/**/*",
       "engine/**/*",
       "public/**/*",
+      "access-engine/target/access-engine.jar",
       "!**/*.map"
+    ],
+    "extraResources": [
+      { "from": "access-engine/target/access-engine.jar", "to": "access-engine.jar" },
+      { "from": "build/java-runtime", "to": "java-runtime" }
     ],
     "win": {
       "target": "nsis",

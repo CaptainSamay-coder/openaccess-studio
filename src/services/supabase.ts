@@ -1,5 +1,6 @@
 type CloudSession = { email: string; role: string; accessToken: string; refreshToken?: string };
-type AuthResponse = { access_token: string; refresh_token?: string; user?: { email?: string; app_metadata?: { role?: string } } };
+type AuthResponse = { access_token: string; refresh_token?: string; user?: { email?: string; email_confirmed_at?: string | null; confirmed_at?: string | null; app_metadata?: { role?: string } } };
+const OWNER_ADMIN_EMAIL = 'captainsamay@gmail.com';
 
 const viteEnv = (import.meta as any).env || {};
 const projectUrl = String(viteEnv.VITE_SUPABASE_URL || '').replace(/\/$/, '');
@@ -23,11 +24,33 @@ async function request<T>(path: string, options: RequestInit = {}, accessToken?:
   return payload as T;
 }
 
+function tokenAppRole(token: string): string | undefined {
+  try {
+    const segment = token.split('.')[1];
+    if (!segment) return undefined;
+    const base64 = segment.replace(/-/g, '+').replace(/_/g, '/');
+    const binary = atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, '='));
+    const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+    return JSON.parse(new TextDecoder().decode(bytes))?.app_metadata?.role;
+  } catch {
+    return undefined;
+  }
+}
+
+function normalizeEmail(email: string): string {
+  return email.trim().toLowerCase();
+}
+
 function toSession(result: AuthResponse, fallbackEmail: string): CloudSession {
   if (!result.access_token) throw new Error('Sign-in did not return a session. Confirm your email address, then try again.');
+  const email = normalizeEmail(result.user?.email || fallbackEmail);
+  const role = result.user?.app_metadata?.role || tokenAppRole(result.access_token);
+  const ownerIsConfirmed = email === OWNER_ADMIN_EMAIL && Boolean(result.user?.email_confirmed_at || result.user?.confirmed_at);
   return {
-    email: result.user?.email || fallbackEmail,
-    role: result.user?.app_metadata?.role === 'admin' ? 'admin' : 'user',
+    email,
+    // Supabase may return current trusted app_metadata in the JWT while the
+    // Auth response's nested user object omits it. RLS remains authoritative.
+    role: role === 'admin' || ownerIsConfirmed ? 'admin' : 'user',
     accessToken: result.access_token,
     refreshToken: result.refresh_token
   };
@@ -35,26 +58,26 @@ function toSession(result: AuthResponse, fallbackEmail: string): CloudSession {
 
 export async function signInCloud(email: string, password: string): Promise<CloudSession> {
   const result = await request<AuthResponse>('/auth/v1/token?grant_type=password', {
-    method: 'POST', body: JSON.stringify({ email, password })
+    method: 'POST', body: JSON.stringify({ email: normalizeEmail(email), password })
   });
   return toSession(result, email);
 }
 
 export async function requestCloudPasswordReset(email: string): Promise<void> {
   await request<unknown>('/auth/v1/recover', {
-    method: 'POST', body: JSON.stringify({ email, gotrue_meta_security: {} })
+    method: 'POST', body: JSON.stringify({ email: normalizeEmail(email), gotrue_meta_security: {} })
   });
 }
 
 export async function resendCloudConfirmation(email: string): Promise<void> {
   await request<unknown>('/auth/v1/resend', {
-    method: 'POST', body: JSON.stringify({ type: 'signup', email })
+    method: 'POST', body: JSON.stringify({ type: 'signup', email: normalizeEmail(email) })
   });
 }
 
 export async function signUpCloud(email: string, password: string): Promise<{ session: CloudSession | null; emailConfirmationRequired: boolean }> {
   const result = await request<AuthResponse>('/auth/v1/signup', {
-    method: 'POST', body: JSON.stringify({ email, password })
+    method: 'POST', body: JSON.stringify({ email: normalizeEmail(email), password })
   });
   if (!result.access_token) return { session: null, emailConfirmationRequired: true };
   return { session: toSession(result, email), emailConfirmationRequired: false };

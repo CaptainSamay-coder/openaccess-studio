@@ -1,6 +1,9 @@
 node_modules/
 dist/
 release/
+access-engine/target/
+/access-engine/dependency-reduced-pom.xml
+/build/java-runtime/
 /analysis/
 *.oadb
 .env

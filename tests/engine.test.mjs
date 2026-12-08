@@ -178,4 +178,34 @@ describe('OpenAccessEngine', () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ FlightNumber: 'OA204', Origin: 'BOM', Status: 'Scheduled' });
   });
+
+  it('imports and exports quoted CSV records and JSON records without losing fields', () => {
+    engine.createDatabase(path.join(tmpDir, 'transfer-roundtrip.oadb'));
+    engine.createTable('Transfer', [
+      { name: 'ID', accessType: 'AutoNumber', isPrimary: true },
+      { name: 'Name', accessType: 'Short Text' },
+      { name: 'Notes', accessType: 'Long Text' }
+    ]);
+    engine.insertRow('Transfer', { Name: 'Ghosh, Samay', Notes: 'Line one\nLine "two"' });
+
+    const csv = engine.exportCsv('Transfer');
+    expect(csv).toContain('"Ghosh, Samay"');
+    expect(engine.importCsv('CsvRoundTrip', `\uFEFF${csv}`).inserted).toBe(1);
+    expect(engine.getRows('CsvRoundTrip')[0]).toMatchObject({ Name: 'Ghosh, Samay', Notes: 'Line one\nLine "two"' });
+    expect(engine.exportCsv('CsvRoundTrip')).toContain('Line ""two""');
+
+    const json = engine.exportJson('Transfer');
+    expect(engine.importJson('JsonRoundTrip', json).inserted).toBe(1);
+    expect(engine.getRows('JsonRoundTrip')[0]).toMatchObject({ Name: 'Ghosh, Samay', Notes: 'Line one\nLine "two"' });
+    expect(engine.importJson('WrappedJson', JSON.stringify({ records: [{ 'Contact name': 'Ada' }] })).inserted).toBe(1);
+    expect(engine.getRows('WrappedJson')[0]['Contact name']).toBe('Ada');
+  });
+
+  it('exports headers for an empty CSV table and rolls back malformed imports', () => {
+    engine.createDatabase(path.join(tmpDir, 'empty-export.oadb'));
+    engine.createTable('EmptyTable', [{ name: 'Value', accessType: 'Short Text' }]);
+    expect(engine.exportCsv('EmptyTable')).toBe('Value');
+    expect(() => engine.importCsv('BrokenRows', 'A,B\n1,2,3')).toThrow(/expected 2/i);
+    expect(engine.listTables()).not.toContain('BrokenRows');
+  });
 });

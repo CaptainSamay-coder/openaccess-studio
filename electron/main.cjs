@@ -25,6 +25,18 @@ async function initEngine() {
   engine = new OpenAccessEngine();
 }
 
+async function createAccessEngine() {
+  const { AccessDbEngine } = await import('../engine/accessDbEngine.mjs');
+  return new AccessDbEngine();
+}
+
+async function useSqliteEngine() {
+  if (!engine?.db || typeof engine.db.exec !== 'function') {
+    if (engine?.closeDatabase) await engine.closeDatabase();
+    await initEngine();
+  }
+}
+
 function readAccessDatabase(databasePath) {
   if (process.platform !== 'win32') {
     throw new Error('Microsoft Access database import is currently available on Windows with the Access Database Engine installed.');
@@ -142,12 +154,20 @@ app.whenReady().then(async () => {
     if (!filePath) {
       const res = await dialog.showSaveDialog(mainWindow, {
         title: 'Create OpenAccess Database',
-        defaultPath: 'MyDatabase.oadb',
-        filters: [{ name: 'OpenAccess Database', extensions: ['oadb', 'sqlite', 'db'] }]
+        defaultPath: 'MyDatabase.accdb',
+        filters: [{ name: 'Microsoft Access database', extensions: ['accdb'] }, { name: 'OpenAccess / SQLite database', extensions: ['oadb', 'sqlite', 'db'] }]
       });
       if (res.canceled || !res.filePath) return null;
       filePath = res.filePath;
     }
+    if (/\.accdb$/i.test(filePath)) {
+      const nextEngine = await createAccessEngine();
+      const info = await nextEngine.createDatabase(filePath);
+      if (engine?.closeDatabase) await engine.closeDatabase();
+      engine = nextEngine;
+      return info;
+    }
+    await useSqliteEngine();
     return engine.createDatabase(filePath);
   });
 
@@ -165,24 +185,13 @@ app.whenReady().then(async () => {
       filePath = res.filePaths[0];
     }
     if (/\.(accdb|mdb)$/i.test(filePath)) {
-      const payload = await readAccessDatabase(filePath);
-      const sourceName = path.parse(filePath).name;
-      const destination = await dialog.showSaveDialog(mainWindow, {
-        title: 'Save the imported OpenAccess database',
-        defaultPath: path.join(path.dirname(filePath), `${sourceName} - OpenAccess.oadb`),
-        filters: [{ name: 'OpenAccess Database', extensions: ['oadb'] }]
-      });
-      if (destination.canceled || !destination.filePath) return null;
-      const targetPath = path.extname(destination.filePath) ? destination.filePath : `${destination.filePath}.oadb`;
-      engine.createDatabase(targetPath);
-      try {
-        engine.importAccessDatabase(payload);
-      } catch (error) {
-        engine.closeDatabase();
-        throw error;
-      }
-      return engine.getDatabaseInfo();
+      const nextEngine = await createAccessEngine();
+      const info = await nextEngine.openDatabase(filePath);
+      if (engine?.closeDatabase) await engine.closeDatabase();
+      engine = nextEngine;
+      return info;
     }
+    await useSqliteEngine();
     return engine.openDatabase(filePath);
   });
 
@@ -195,7 +204,7 @@ app.whenReady().then(async () => {
     return true;
   });
 
-  ipcMain.handle('db:close', () => { engine.closeDatabase(); return true; });
+  ipcMain.handle('db:close', async () => { await engine.closeDatabase(); await initEngine(); return true; });
   ipcMain.handle('db:info', () => engine.getDatabaseInfo());
   ipcMain.handle('db:createTable', (_e, name, fields) => engine.createTable(name, fields));
   ipcMain.handle('db:saveTableDesign', (_e, name, fields) => engine.saveTableDesign(name, fields));
@@ -226,14 +235,14 @@ app.whenReady().then(async () => {
   ipcMain.handle('db:backup', async () => {
     const res = await dialog.showSaveDialog(mainWindow, {
       title: 'Backup Database',
-      defaultPath: `backup-${Date.now()}.oadb`,
-      filters: [{ name: 'OpenAccess Database', extensions: ['oadb', 'sqlite'] }]
+      defaultPath: `backup-${Date.now()}${/\.accdb$/i.test(engine.dbPath || '') ? '.accdb' : '.oadb'}`,
+      filters: [{ name: 'Database backup', extensions: ['accdb', 'oadb', 'sqlite'] }]
     });
     if (res.canceled || !res.filePath) return null;
     return engine.backupDatabase(res.filePath);
   });
   ipcMain.handle('db:exportCsv', async (_e, tableName) => {
-    const csv = engine.exportCsv(tableName);
+    const csv = await engine.exportCsv(tableName);
     const res = await dialog.showSaveDialog(mainWindow, {
       title: `Export ${tableName} to CSV`,
       defaultPath: `${tableName}.csv`,
@@ -256,7 +265,7 @@ app.whenReady().then(async () => {
   });
 
   ipcMain.handle('db:exportJson', async (_e, tableName) => {
-    const json = engine.exportJson(tableName);
+    const json = await engine.exportJson(tableName);
     const res = await dialog.showSaveDialog(mainWindow, {
       title: `Export ${tableName} to JSON`,
       defaultPath: `${tableName}.json`,
@@ -292,7 +301,7 @@ app.whenReady().then(async () => {
   });
 
   ipcMain.handle('db:exportExcel', async (_e, tableName) => {
-    const buf = engine.exportExcel(tableName);
+    const buf = await engine.exportExcel(tableName);
     const res = await dialog.showSaveDialog(mainWindow, {
       title: `Export ${tableName} to Excel`,
       defaultPath: `${tableName}.xlsx`,

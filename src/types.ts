@@ -89,7 +89,7 @@ declare global {
       exportPdf: (n?: string) => Promise<{ path: string } | null>;
       exportExcel: (t: string) => Promise<{ path: string } | null>;
       importExcel: (t?: string) => Promise<{ tableName: string; inserted: number } | null>;
-      importAccessDatabase: () => Promise<{ provider: string; tables: { sourceName: string; tableName: string; rows: number }[]; inserted: number } | null>;
+      importAccessDatabase: () => Promise<{ provider: string; tables: { sourceName: string; tableName: string; rows: number }[]; queries?: { sourceName: string; name: string; queryType: number }[]; warnings?: string[]; inserted: number } | null>;
     };
   }
 }

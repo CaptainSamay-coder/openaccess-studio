@@ -2,6 +2,22 @@
 
 **Created by Captain Samay**
 
+## 1.0.4 build — direct Access database files (2026-12-09)
+- Kept the existing renderer and application UI unchanged. New databases default to `.accdb`; opening `.accdb` / `.mdb` selects a new UCanAccess/Jackcess JDBC engine, while `.oadb` and SQLite keep using the existing Node SQLite engine.
+- Added a packaged Java bridge and Maven build script. The bridge creates Access 2010-format `.accdb` files and supports SQL, table/field inspection, record paging, and the OpenAccess object metadata used by the existing table/query/form/report workspace.
+- OpenAccess forms, reports, macros, modules, and relationships are application metadata, not native Access objects. VBA is not executed. Full Access query/field behavior, attachment and calculated fields, relationship enforcement, compact/repair, and editing of every native Access property are not claimed as supported.
+- Source builds require a Java 11+ JDK with `jlink`. The build now creates a trimmed platform-specific Java runtime alongside `access-engine/target/access-engine.jar`; electron-builder is configured to include both. A runtime build is not an installer build.
+- Existing databases are never overwritten by the create command. Opening an Access database creates OpenAccess metadata tables in that file when needed; this adds metadata but does not migrate or copy existing records. Make a backup before editing important `.accdb` / `.mdb` files.
+- Verification: the complete application build succeeds and all 7 automated checks pass, including creating, importing, exporting, and reopening a temporary `.accdb`. The Windows x64 NSIS installer also packages successfully. Linux installers are built by the tagged GitHub Actions workflow; the 1.0.3-to-1.0.4 in-place updater path has not been exercised on a clean installed client.
+
+## Data transfer and runtime fixes (2026-12-08)
+- Replaced comma-splitting CSV import with a quoted-field parser that supports commas, escaped quotes, and line breaks inside fields. CSV imports validate column counts, sanitize field names, and roll back on an error. Empty-table CSV exports now include column headers.
+- JSON import accepts exported arrays, a single object, or an object containing a `records` / `data` array; it handles a UTF-8 BOM, multiple record shapes, and imports atomically in SQLite.
+- The Windows Access import helper now reads DAO QueryDefs (name, SQL, and type) in addition to table records. Imported query SQL is stored in OpenAccess query metadata and surfaced in the import status. DAO availability and other query-read issues are reported as warnings.
+- Java batch insertion reduces per-record bridge requests. The build now creates a platform-specific trimmed Java runtime and configures it as an application resource; no installer was built.
+- Verification completed: all 7 automated checks pass, including a real temporary `.accdb` create/import/export/reopen flow using the generated runtime. A separate DAO check extracted a saved `SELECT` QueryDef from a disposable Access-format file (1 query, 0 warnings) and confirmed internal `_OA_` tables are omitted. The UI dialogs were not driven manually and no installer was built, so release packaging remains unverified.
+- JSON/CSV imports infer field types and use Long Text for large values; importing into an existing 255-character Short Text field safely widens it while preserving existing rows. Regression coverage reproduces the `SUPABASE_DUMP.POSTS` overflow case.
+
 ## Recent Bug Fix: Create Ribbon Buttons
 - **Root Cause:** `handleNewTable` and `handleNewObject` in `src/App.tsx` called `window.prompt()`, which is unsupported in Electron's `BrowserWindow` and silently returned `null`/no-op.
 - **Fix:** Replaced `window.prompt()` and `window.confirm()` with in-app React modal dialogs (`nameModal` and `confirmModal`) with `try/catch` error reporting to the status bar. All 6 Create buttons (`Table`, `Query Design`, `Form Design`, `Report Design`, `Macro`, `Module`) now open the modal, persist to SQLite, refresh the Navigation Pane, and open the corresponding designer tab.
@@ -24,13 +40,13 @@
 - Time-aware File screen greeting; report pages load 100 rows at a time, and print/PDF actions prepare the complete report only when requested
 - Large query previews stop after 250 rows and disclose the preview limit; datasheet search is debounced to keep typing responsive
 - Heavy workspace panes are memoized so status-bar updates don't rerender table, query, form, and report editors
-- Windows `.accdb` / `.mdb` table and record import through the installed Microsoft ACE OLEDB provider into a new `.oadb` database or the currently open database
+- Legacy Windows Access import copies `.accdb` / `.mdb` tables and records through ACE into the current database; direct Access-file opening is now available in the 1.0.4 preview above
 - Supabase Auth registration/sign-in with a protected Admin view for registered cloud users and submitted reviews
 - Reviews are stored in `openaccess_reviews`; RLS allows public inserts with field validation and restricts review reads to the verified owner admin role. The URL and publishable key are configured in ignored `.env.local`.
 - Removed the previous renderer-side raw-key fetch path and clear its legacy localStorage values on startup; the app uses only a publishable key and never embeds a secret key
 
 ## Incomplete / Planned Features
-- Direct editing of `.accdb` / `.mdb` files; current Access support copies tables and records into OpenAccess SQLite storage and leaves the source file unchanged
+- Native Access forms, reports, queries, macros, modules, VBA, and full Access feature compatibility
 - Import of Access queries, forms, reports, macros, modules, relationships, attachments, and other complex Access field types
 - Visual drag-and-drop Query Builder & Form Control Palette
 - Full VBA-compatible runtime (currently provides an independent module editor)

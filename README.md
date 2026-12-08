@@ -2,11 +2,11 @@
 
 **Created by Captain Samay**
 
-An independent, SQLite-backed Windows desktop database development environment inspired by Microsoft Access, built with **Electron**, **React**, **TypeScript**, and **Node.js `node:sqlite`**.
+An independent desktop database development environment inspired by Microsoft Access, built with **Electron**, **React**, **TypeScript**, SQLite for legacy `.oadb` files, and a Java Access database bridge for `.accdb` files.
 
 ## How to Use
 1. **Launch:** Double-click **OpenAccess Studio** on your Desktop (or run `run-openaccess.bat`).
-2. **Create or Open a Database:** Use the **File** screen to create a `.oadb` database or open an existing `.oadb` / SQLite file. Choosing an `.accdb` or `.mdb` imports its tables and records into a new `.oadb` copy.
+2. **Create or Open a Database:** Use the **File** screen to create a Microsoft Access `.accdb` database or open an existing `.accdb` / `.mdb` directly. Existing `.oadb` and SQLite files remain supported.
 3. **Create Tables:** Go to the **Create** ribbon tab → click **Table**, enter a table name, define fields/types/primary keys in **Table Design**, and click **Save Design**. Switch to **Datasheet View** to add, edit, sort, or filter records.
 4. **Create Queries:** Go to **Create → Query Design**, select a table, fields, criteria, and sorting (or switch to **SQL View**), then click **Run** and **Save Query**.
 5. **Create Forms & Reports:** Use **Create → Form Design** to bind a table and navigate/edit records, or **Create → Report Design** to build a report. Previews show 100 records per page; Print and Export PDF include the full report.
@@ -24,14 +24,15 @@ An independent, SQLite-backed Windows desktop database development environment i
 - **Form & Report Designers:** The form designer provides a field palette, canvas preview, editable captions/control types, and reorder controls. Bound forms support record navigation/editing and a synchronized Split Form with a datasheet and stacked or side-by-side layout; reports are printable and exportable as PDF.
 - **Macro & Module Editors:** Sandboxed macro action builder and module code editor.
 - **External Data & Utilities:** CSV import/export, database backup, relationships, and Compact & Repair (`VACUUM` + `PRAGMA integrity_check`).
-- **Microsoft Access import:** On Windows with the matching Microsoft Access Database Engine (ACE) provider installed, import `.accdb` / `.mdb` tables and records into OpenAccess. The original Access file stays unchanged; Access forms, reports, queries, macros, VBA, and complex attachment fields are not imported.
+- **Access database files:** Create new `.accdb` files and open/edit `.accdb` and `.mdb` tables directly on Windows and Linux through UCanAccess/Jackcess. OpenAccess-specific forms, reports, macros, modules, and other object definitions are stored in `_OA_` metadata tables inside the same file; this does not create native Access forms, reports, macros, or VBA. Some advanced Access field types, expressions, and database features are not fully supported. Back up important Access files before editing them with any third-party tool.
+- **Access import command:** The separate **Import Access Database** workflow copies table records and saved query SQL into the currently open database. It uses the Microsoft Access Database Engine/DAO on Windows; imported queries are OpenAccess query objects and are not native Access QueryDefs. Use **Open** to work directly with an `.accdb` / `.mdb` file cross-platform.
 - **Cloud accounts and reviews (optional):** Supabase Auth registration and an admin-only view of registered users and submitted reviews. Reviews are stored in Supabase; only the verified project owner can read them. The build contains only the Supabase project URL and publishable key.
 
 ## Supabase Cloud Setup
 1. Copy `.env.example` to `.env.local` and set `VITE_SUPABASE_URL` to the project URL and `VITE_SUPABASE_PUBLISHABLE_KEY` to the project's publishable key. Never use a Supabase secret/service-role key in this desktop app.
-2. Run `supabase/migrations/202612060001_admin_portal.sql` and `supabase/migrations/202612070001_reviews.sql` in the Supabase SQL Editor. The first migration creates the protected `openaccess_profiles` table and assigns the administrator role on the server. The second creates the review table: visitors can submit ratings/comments, but only the verified administrator can read them.
-3. Register or sign in with `captainsamay@gmail.com` and confirm that email. The migration assigns the admin claim only to that verified address; sign out and back in after the migration so the role is included in your session. If sign-in reports an unconfirmed address, use **Resend verification email** in the Admin sign-in dialog.
-4. Build and launch the app. Sign in with that administrator account and select **Admin** to view registered users and reviews. **Leave Review** submits the rating and comment to Supabase. A reviewer's email is optional.
+2. Run `supabase/migrations/202612060001_admin_portal.sql`, `supabase/migrations/202612070001_reviews.sql`, and `supabase/migrations/202612090001_owner_admin_auth_fix.sql` in the Supabase SQL Editor. The migrations create the protected users/reviews tables; the latest one repairs admin authorization by checking the signed-in, email-confirmed owner account directly in `auth.users` without exposing that table.
+3. Sign in with `captainsamay@gmail.com` and the password for that existing Supabase account. The account must have a confirmed email. If sign-in reports an unconfirmed address, use **Resend verification email**; if the password is not accepted, use **Forgot password?**. After applying a migration, sign out and back in to get a fresh session.
+4. Build and launch the app. Sign in with that administrator account and select **Admin** to view registered users and reviews. **Leave Review** submits the rating and comment to Supabase. A reviewer's email is optional. You can also view submitted rows directly in Supabase **Table Editor → public → openaccess_reviews**.
 
 Existing `.oadb` accounts and reviews remain local until you explicitly import them; passwords are never copied to Supabase.
 
@@ -41,6 +42,8 @@ npm install
 npm run build
 npm start
 ```
+
+The build compiles the Access database bridge and creates a trimmed, platform-specific Java runtime. Building from source requires a Java 11+ JDK (including `jlink`) and downloads Maven on first use. Packaged applications include the runtime, so users do not need Java installed separately for `.accdb` / `.mdb` support.
 
 ## Automated Tests
 ```powershell
@@ -65,4 +68,4 @@ npm test
 - Packaged Windows NSIS and Linux AppImage builds use the GitHub Releases feed configured through `electron-updater`, check at startup and every six hours, and expose a manual **Help → Check for Updates** action with download status and restart-to-install.
 - The Linux release workflow also publishes `latest-linux.yml`, which the AppImage updater needs to locate a newer build.
 - Linux `.deb` installations require manual replacement from a newer release; `electron-updater` does not update `.deb` packages.
-- The 1.0.2-to-1.0.3 end-to-end upgrade path has not been exercised against a published 1.0.3 release. Do not treat the 1.0.3 local preview as a verified stable update release.
+- Release builds publish a Windows NSIS installer, Linux AppImage and `.deb`, plus platform updater metadata. The 1.0.3-to-1.0.4 update path has not been exercised on a clean installed client; Linux `.deb` updates remain manual.

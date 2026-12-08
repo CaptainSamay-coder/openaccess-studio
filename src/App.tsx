@@ -397,42 +397,54 @@ export default function App() {
           <>
             <RibbonGroup label="Text files">
               <button className="ribbon-btn" disabled={!dbInfo} onClick={async () => {
-              const res = await window.openAccess.importCsv();
-              if (res) { await refreshDb(); setStatusMsg(`Imported ${res.inserted} rows into ${res.tableName}`); }
+                try {
+                  const res = await window.openAccess.importCsv();
+                  if (res) { await refreshDb(); setStatusMsg(`Imported ${res.inserted} rows into ${res.tableName}`); }
+                } catch (error: any) { setStatusMsg(`CSV import failed: ${error.message}`); }
             }}><Upload size={16} />Import CSV</button>
             <button className="ribbon-btn" disabled={!dbInfo || !activeTab || activeTab.type !== 'table-datasheet'} onClick={async () => {
               if (!activeTab) return;
-              const res = await window.openAccess.exportCsv(activeTab.name);
-              if (res) setStatusMsg(`Exported ${activeTab.name} to ${res.path}`);
+              try {
+                const res = await window.openAccess.exportCsv(activeTab.name);
+                if (res) setStatusMsg(`Exported ${activeTab.name} to ${res.path}`);
+              } catch (error: any) { setStatusMsg(`CSV export failed: ${error.message}`); }
             }}><Download size={16} />Export CSV</button>
             </RibbonGroup>
             <RibbonGroup label="JSON">
             <button className="ribbon-btn" disabled={!dbInfo} onClick={async () => {
-              const res = await window.openAccess.importJson();
-              if (res) { await refreshDb(); setStatusMsg(`Imported ${res.inserted} JSON rows into ${res.tableName}`); }
+              try {
+                const res = await window.openAccess.importJson();
+                if (res) { await refreshDb(); setStatusMsg(`Imported ${res.inserted} JSON rows into ${res.tableName}`); }
+              } catch (error: any) { setStatusMsg(`JSON import failed: ${error.message}`); }
             }}><Upload size={16} />Import JSON</button>
             <button className="ribbon-btn" disabled={!dbInfo || !activeTab || activeTab.type !== 'table-datasheet'} onClick={async () => {
               if (!activeTab) return;
-              const res = await window.openAccess.exportJson(activeTab.name);
-              if (res) setStatusMsg(`Exported ${activeTab.name} to ${res.path}`);
+              try {
+                const res = await window.openAccess.exportJson(activeTab.name);
+                if (res) setStatusMsg(`Exported ${activeTab.name} to ${res.path}`);
+              } catch (error: any) { setStatusMsg(`JSON export failed: ${error.message}`); }
             }}><Download size={16} />Export JSON</button>
             </RibbonGroup>
             <RibbonGroup label="Excel">
             <button className="ribbon-btn" disabled={!dbInfo} onClick={async () => {
-              const res = await window.openAccess.importExcel();
-              if (res) { await refreshDb(); setStatusMsg(`Imported ${res.inserted} Excel rows into ${res.tableName}`); }
+              try {
+                const res = await window.openAccess.importExcel();
+                if (res) { await refreshDb(); setStatusMsg(`Imported ${res.inserted} Excel rows into ${res.tableName}`); }
+              } catch (error: any) { setStatusMsg(`Excel import failed: ${error.message}`); }
             }}><Upload size={16} />Import Excel</button>
             <button className="ribbon-btn" disabled={!dbInfo || !activeTab || activeTab.type !== 'table-datasheet'} onClick={async () => {
               if (!activeTab) return;
-              const res = await window.openAccess.exportExcel(activeTab.name);
-              if (res) setStatusMsg(`Exported ${activeTab.name} to ${res.path}`);
+              try {
+                const res = await window.openAccess.exportExcel(activeTab.name);
+                if (res) setStatusMsg(`Exported ${activeTab.name} to ${res.path}`);
+              } catch (error: any) { setStatusMsg(`Excel export failed: ${error.message}`); }
             }}><Download size={16} />Export Excel</button>
             </RibbonGroup>
             <RibbonGroup label="Access databases">
             <button className="ribbon-btn" disabled={!dbInfo} onClick={async () => {
               try {
                 const res = await window.openAccess.importAccessDatabase();
-                if (res) { await refreshDb(); setStatusMsg(`Imported ${res.tables.length} tables and ${res.inserted} records from Access`); }
+                if (res) { await refreshDb(); setStatusMsg(`Imported ${res.tables.length} tables, ${res.queries?.length || 0} queries, and ${res.inserted} records from Access${res.warnings?.length ? ` — ${res.warnings.join('; ')}` : ''}`); }
               } catch (error: any) {
                 setStatusMsg(`Access import failed: ${error.message}`);
               }
@@ -526,7 +538,7 @@ export default function App() {
               <section className="file-page-card"><p className="eyebrow">CREATE</p><h1>Start with a blank database</h1><p>Choose a location and name. You can add tables, queries, forms, reports, and other objects after it opens.</p><button className="btn-accent" onClick={handleNewDb}><Plus size={16} /> Create blank database</button></section>
             )}
             {filePage === 'Open' && (
-                  <section className="file-page-card"><p className="eyebrow">OPEN</p><h1>Open a database</h1><p>Open an OpenAccess or SQLite database, or import tables from a Microsoft Access <code>.accdb</code> or <code>.mdb</code> file.</p><button className="btn-accent" onClick={handleOpenDb}><FolderOpen size={16} /> Browse for a database</button></section>
+                  <section className="file-page-card"><p className="eyebrow">OPEN</p><h1>Open a database</h1><p>Open an OpenAccess database or work directly with a Microsoft Access <code>.accdb</code> or <code>.mdb</code> file.</p><button className="btn-accent" onClick={handleOpenDb}><FolderOpen size={16} /> Browse for a database</button></section>
             )}
             {filePage === 'Info' && (
               <section className="file-page-card"><p className="eyebrow">DATABASE INFORMATION</p><h1>{dbInfo?.name || 'No database open'}</h1>{dbInfo ? <><dl className="database-info-list"><dt>Location</dt><dd>{dbInfo.path}</dd><dt>Tables</dt><dd>{dbInfo.tables.length}</dd><dt>Saved objects</dt><dd>{dbInfo.objects.length}</dd><dt>File size</dt><dd>{(dbInfo.sizeBytes / 1024).toFixed(1)} KB</dd></dl><div style={{ display: 'flex', gap: 8 }}><button className="btn-sec" onClick={async () => { const result = await window.openAccess.backupDatabase(); if (result) setStatusMsg(`Backed up to ${result.backupPath}`); }}>Back Up Database</button><button className="btn-sec" onClick={async () => { const result = await window.openAccess.compactAndRepair(); setStatusMsg(result.detail); }}>Compact &amp; Repair</button></div></> : <p>Open a database to see its file and object details here.</p>}</section>
@@ -679,7 +691,7 @@ export default function App() {
               <div className="welcome">
                 <img src="./brand-horizontal.svg" alt="OpenAccess Studio" style={{ width: 330, maxWidth: '100%', marginBottom: 14 }} />
                 <h1>Welcome to OpenAccess Studio</h1>
-                <p style={{ color: 'var(--muted)' }}>Create a new SQLite-backed database or open an existing <code>.oadb</code> / <code>.sqlite</code> file to begin designing tables, queries, forms, reports, macros, and modules.</p>
+                <p style={{ color: 'var(--muted)' }}>Create a Microsoft Access <code>.accdb</code> database or open an existing <code>.accdb</code>, <code>.mdb</code>, or OpenAccess <code>.oadb</code> file to work with tables, queries, forms, reports, and other objects.</p>
                 <div style={{ display: 'flex', gap: 10, marginTop: 18 }}>
                   <button className="btn-accent" onClick={handleNewDb}>New Blank Database</button>
                   <button className="btn-sec" onClick={handleOpenDb}>Open Existing Database</button>
@@ -942,7 +954,7 @@ function LoginModal({ adminOnly, onClose, onLogin }: { adminOnly: boolean; onClo
               } else {
                 const session = await signInCloud(email.trim(), password);
                 if (adminOnly && session.role !== 'admin') {
-                  setErr('Supabase accepted the sign-in, but this account has no admin role. Verify captainsamay@gmail.com, run the admin migration in this Supabase project, then sign out and sign in again so Supabase issues a fresh role token.');
+                  setErr('Sign-in worked, but this is not recognized as the confirmed owner account. Confirm captainsamay@gmail.com, apply migration 202612090001_owner_admin_auth_fix.sql in this Supabase project, then sign out and sign in again.');
                   return;
                 }
                 onLogin(session);
@@ -1544,7 +1556,7 @@ function UsersModal({ onClose, setStatus }: { onClose: () => void; setStatus: (s
           <button className="btn-sec" onClick={onClose}>Close</button>
         </div>
         <p style={{ fontSize: 11, color: 'var(--muted)', marginTop: 0 }}>
-          Note: Local accounts use salted scrypt hashes in <code>_oa_users</code>, but do not encrypt the <code>.oadb</code> file on disk.
+          Note: Local accounts use salted scrypt hashes in the open database, but database files are not encrypted by OpenAccess Studio.
         </p>
         {msg && <p style={{ fontSize: 12, color: 'var(--accent)' }}>{msg}</p>}
         <div style={{ display: 'flex', gap: 6, marginBottom: 12 }}>

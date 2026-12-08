@@ -11,6 +11,13 @@ on:
         required: false
         type: string
 
+# These are the public Supabase client settings used by the desktop app.
+# The publishable key is designed to be shipped in client-side applications;
+# database access remains protected by the project's RLS policies.
+env:
+  VITE_SUPABASE_URL: https://rpdlylmqwomsbysvucow.supabase.co
+  VITE_SUPABASE_PUBLISHABLE_KEY: sb_publishable_ugGhznHPyyr9URNDHKC13Q_2EQA8X2V
+
 jobs:
   build-linux:
     runs-on: ubuntu-latest
@@ -21,7 +28,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
       - run: npm ci
+      - run: npm run build:access-engine
       - run: npm run build
       - run: npx electron-builder --linux --publish never
       - uses: actions/upload-artifact@v4
@@ -41,7 +53,12 @@ jobs:
           if gh release view "$release_tag" >/dev/null 2>&1; then
             gh release upload "$release_tag" release/*.AppImage release/*.deb release/latest-linux.yml --clobber
           else
-            gh release create "$release_tag" release/*.AppImage release/*.deb release/latest-linux.yml --title "OpenAccess Studio $release_tag" --notes-file docs/releases/v1.0.3.md
+            notes_file="docs/releases/${release_tag}.md"
+            if [ -f "$notes_file" ]; then
+              gh release create "$release_tag" release/*.AppImage release/*.deb release/latest-linux.yml --title "OpenAccess Studio $release_tag" --notes-file "$notes_file"
+            else
+              gh release create "$release_tag" release/*.AppImage release/*.deb release/latest-linux.yml --title "OpenAccess Studio $release_tag" --generate-notes
+            fi
           fi
 
   build-windows:
@@ -55,7 +72,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
       - run: npm ci
+      - run: npm run build:access-engine
       - run: npm run build
       - run: npm run build:win
       - name: Publish Windows installer to the GitHub Release

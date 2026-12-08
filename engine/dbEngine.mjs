@@ -3,6 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import * as XLSX from 'xlsx';
+import { parseCsv, parseJsonRecords, serializeCsv, uniqueFieldNames } from './dataTransfer.mjs';
 
 /**
  * Maps Access field types to SQLite column types + metadata.
@@ -516,37 +517,37 @@ export class OpenAccessEngine {
   exportCsv(tableName) {
     this._ensureOpen();
     const rows = this.db.prepare(`SELECT * FROM ${this._quoteIdent(tableName)}`).all();
-    if (rows.length === 0) return '';
-    const cols = Object.keys(rows[0]);
-    const esc = (v) => {
-      const s = v === null || v === undefined ? '' : String(v);
-      return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-    };
-    return [cols.join(','), ...rows.map((r) => cols.map((c) => esc(r[c])).join(','))].join('\n');
+    const cols = rows.length ? Object.keys(rows[0]) : this.getTableSchema(tableName).map((field) => field.name);
+    return serializeCsv(cols, rows);
   }
 
   importCsv(tableName, csvText) {
     this._ensureOpen();
-    const lines = csvText.trim().split(/\r?\n/).filter(Boolean);
-    if (lines.length < 1) throw new Error('CSV is empty');
-    const headers = lines[0].split(',').map((h) => h.trim().replace(/^"|"$/g, ''));
-    if (!this.listTables().includes(tableName)) {
-      this.createTable(
-        tableName,
-        headers.map((h) => ({ name: h, accessType: 'Short Text' }))
-      );
+    const [headerRow, ...dataRows] = parseCsv(csvText);
+    if (!headerRow?.length || !dataRows.length) throw new Error('CSV must include column headers and at least one record.');
+    const sourceHeaders = headerRow.map((header, index) => String(header).trim() || `Field${index + 1}`);
+    const headers = uniqueFieldNames(sourceHeaders);
+    for (const [index, values] of dataRows.entries()) {
+      if (values.length !== sourceHeaders.length) throw new Error(`CSV record ${index + 2} has ${values.length} values; expected ${sourceHeaders.length}.`);
     }
-    let inserted = 0;
-    for (let i = 1; i < lines.length; i++) {
-      const vals = lines[i].split(',').map((v) => v.trim().replace(/^"|"$/g, ''));
-      const row = {};
-      headers.forEach((h, idx) => {
-        row[h] = vals[idx] ?? '';
-      });
-      this.insertRow(tableName, row);
-      inserted++;
+    const exists = this.listTables().some((name) => name.toLowerCase() === tableName.toLowerCase());
+    const schema = exists ? this.getTableSchema(tableName) : [];
+    const targetColumns = exists ? headers.map((header, index) => {
+      const match = schema.find((field) => field.name.toLowerCase() === header.toLowerCase() || field.name.toLowerCase() === sourceHeaders[index].toLowerCase());
+      if (!match) throw new Error(`CSV column “${sourceHeaders[index]}” does not match a field in table “${tableName}”.`);
+      return match.name;
+    }) : headers;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (!exists) this.createTable(tableName, headers.map((name) => ({ name, accessType: 'Short Text' })));
+      const insert = this.db.prepare(`INSERT INTO ${this._quoteIdent(tableName)} (${targetColumns.map((name) => this._quoteIdent(name)).join(', ')}) VALUES (${targetColumns.map(() => '?').join(', ')})`);
+      for (const values of dataRows) insert.run(...values);
+      this.db.exec('COMMIT');
+      return { tableName, inserted: dataRows.length };
+    } catch (error) {
+      try { this.db.exec('ROLLBACK'); } catch {}
+      throw error;
     }
-    return { tableName, inserted };
   }
 
   exportJson(tableName) {
@@ -557,25 +558,31 @@ export class OpenAccessEngine {
 
   importJson(tableName, jsonText) {
     this._ensureOpen();
-    const data = JSON.parse(jsonText);
-    if (!Array.isArray(data) || data.length === 0) {
-      throw new Error('JSON must be a non-empty array of objects.');
+    const { records, columns, sourceToColumn } = parseJsonRecords(jsonText);
+    const exists = this.listTables().some((name) => name.toLowerCase() === tableName.toLowerCase());
+    const schema = exists ? this.getTableSchema(tableName) : [];
+    const targetColumns = exists ? columns.map((column, index) => {
+      const sourceName = [...sourceToColumn.entries()].find(([, name]) => name === column)?.[0];
+      const match = schema.find((field) => field.name.toLowerCase() === column.toLowerCase() || field.name.toLowerCase() === sourceName?.toLowerCase());
+      if (!match) throw new Error(`JSON property “${sourceName || column}” does not match a field in table “${tableName}”.`);
+      return match.name;
+    }) : columns;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (!exists) this.createTable(tableName, columns.map((name) => ({ name, accessType: 'Short Text' })));
+      const insert = this.db.prepare(`INSERT INTO ${this._quoteIdent(tableName)} (${targetColumns.map((name) => this._quoteIdent(name)).join(', ')}) VALUES (${targetColumns.map(() => '?').join(', ')})`);
+      for (const record of records) {
+        insert.run(...[...sourceToColumn.entries()].map(([source, column]) => {
+          const value = record[source];
+          return value === undefined || value === null ? null : typeof value === 'object' ? JSON.stringify(value) : value;
+        }));
+      }
+      this.db.exec('COMMIT');
+      return { tableName, inserted: records.length };
+    } catch (error) {
+      try { this.db.exec('ROLLBACK'); } catch {}
+      throw error;
     }
-    const headers = Object.keys(data[0]);
-    if (!this.listTables().includes(tableName)) {
-      this.createTable(
-        tableName,
-        headers.map((h) => ({ name: h, accessType: 'Short Text' }))
-      );
-    }
-    let inserted = 0;
-    for (const item of data) {
-      const row = {};
-      for (const h of headers) row[h] = item[h] ?? '';
-      this.insertRow(tableName, row);
-      inserted++;
-    }
-    return { tableName, inserted };
   }
 
   exportExcel(tableName) {
@@ -653,6 +660,8 @@ export class OpenAccessEngine {
       return { sourceName: source.name, tableName, columns, rows: source.rows || [] };
     }).filter(Boolean);
 
+    const existingQueries = new Set(this.listObjects().filter((object) => object.kind === 'query').map((object) => object.name.toLowerCase()));
+    const queries = [];
     this.db.exec('BEGIN IMMEDIATE');
     try {
       let inserted = 0;
@@ -664,8 +673,19 @@ export class OpenAccessEngine {
           inserted++;
         }
       }
+      for (const source of payload.queries || []) {
+        if (!source?.sql || !String(source.sql).trim()) continue;
+        const name = uniqueName(source.name, existingQueries);
+        this.saveObject('query', name, {
+          sql: String(source.sql),
+          source: 'Imported from Microsoft Access',
+          accessQueryType: Number(source.queryType) || 0,
+          originalName: String(source.name || name)
+        }, 'Imported');
+        queries.push({ sourceName: source.name, name, queryType: Number(source.queryType) || 0 });
+      }
       this.db.exec('COMMIT');
-      return { provider: payload.provider || 'Microsoft Access Database Engine', tables: plans.map(({ sourceName, tableName, rows }) => ({ sourceName, tableName, rows: rows.length })), inserted };
+      return { provider: payload.provider || 'Microsoft Access Database Engine', tables: plans.map(({ sourceName, tableName, rows }) => ({ sourceName, tableName, rows: rows.length })), queries, warnings: payload.warnings || [], inserted };
     } catch (error) {
       this.db.exec('ROLLBACK');
       throw error;

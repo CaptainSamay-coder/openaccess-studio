@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu } = require('electron');
 const { autoUpdater } = require('electron-updater');
 const path = require('node:path');
 const fs = require('node:fs');
@@ -88,6 +88,8 @@ function createWindow() {
     }
   });
 
+  if (process.platform !== 'darwin') mainWindow.setMenuBarVisibility(false);
+
   if (process.platform === 'win32') {
     mainWindow.setAppDetails({ appId: appUserModelId, appIconPath: appIconIco });
   }
@@ -148,6 +150,9 @@ function startUpdateChecks() {
 }
 
 app.whenReady().then(async () => {
+  // The renderer owns the ribbon and File backstage. Electron's default menu bar
+  // duplicates those commands and makes the desktop shell feel unlike a database IDE.
+  if (process.platform !== 'darwin') Menu.setApplicationMenu(null);
   await initEngine();
 
   ipcMain.handle('db:create', async (_e, filePath) => {
@@ -160,12 +165,17 @@ app.whenReady().then(async () => {
       if (res.canceled || !res.filePath) return null;
       filePath = res.filePath;
     }
-    if (/\.accdb$/i.test(filePath)) {
+    if (!path.extname(filePath)) filePath = `${filePath}.accdb`;
+    const extension = path.extname(filePath).toLowerCase();
+    if (extension === '.accdb') {
       const nextEngine = await createAccessEngine();
       const info = await nextEngine.createDatabase(filePath);
       if (engine?.closeDatabase) await engine.closeDatabase();
       engine = nextEngine;
       return info;
+    }
+    if (!['.oadb', '.sqlite', '.db'].includes(extension)) {
+      throw new Error(`Unsupported database file extension “${extension}”. Create an .accdb or .oadb database.`);
     }
     await useSqliteEngine();
     return engine.createDatabase(filePath);

@@ -1,6 +1,6 @@
 {
   "name": "openaccess-studio",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "description": "OpenAccess Studio - Independent desktop database application with Microsoft Access database support",
   "author": "Captain Samay <samay@example.com>",
   "homepage": "https://github.com/CaptainSamay-coder/openaccess-studio",
@@ -43,6 +43,9 @@
     "win": {
       "target": "nsis",
       "icon": "public/app-icon.ico"
+    },
+    "nsis": {
+      "artifactName": "OpenAccess-Studio-Setup-${version}.${ext}"
     },
     "linux": {
       "target": [

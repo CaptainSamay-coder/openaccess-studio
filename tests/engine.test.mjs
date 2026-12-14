@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { OpenAccessEngine } from '../engine/dbEngine.mjs';
+import { buildQuerySql } from '../src/services/queryDesigner.mjs';
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openaccess-test-'));
 const dbPath = path.join(tmpDir, 'test.oadb');
@@ -51,6 +52,17 @@ describe('OpenAccessEngine', () => {
 
     const rels = engine.addRelationship('Students', 'ID', 'ImportedStudents', 'ID', true);
     expect(rels.length).toBe(1);
+    const visualQuery = buildQuerySql({
+      tables: ['Students', 'ImportedStudents'],
+      columns: [
+        { table: 'Students', field: 'FullName', show: true },
+        { table: 'ImportedStudents', field: 'FullName', show: true, criteria: "= 'Samay Ghosh'" }
+      ],
+      relationships: rels
+    });
+    const visualResult = engine.runSql(visualQuery);
+    expect(visualResult.kind).toBe('rows');
+    expect(visualResult.rows).toEqual([{ 'Students.FullName': 'Samay Ghosh', 'ImportedStudents.FullName': 'Samay Ghosh' }]);
     const relsAfterDel = engine.deleteRelationship(rels[0].id);
     expect(relsAfterDel.length).toBe(0);
 

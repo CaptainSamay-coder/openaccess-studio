@@ -2,17 +2,29 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   Database, FolderOpen, Plus, Save, Trash2, RefreshCw, Table2, FileCode2,
   LayoutTemplate, FileText, Play, Plane, GitBranch, Download, Upload,
-  Wrench, HelpCircle, X, ChevronDown, ChevronLeft, ChevronRight, Search, Users, Shield, Star, LogIn
+  Wrench, HelpCircle, X, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Search, Users, Shield, Star, LogIn
 } from 'lucide-react';
 import type { DbInfo, FieldDef, ObjectKind, OpenTab, UpdateStatus } from './types';
 import { AccessDatasheet } from './components/AccessDatasheet';
 import { AccessTableDesign } from './components/AccessTableDesign';
+import { AccessQueryDesigner } from './components/AccessQueryDesigner';
 import { isSupabaseConfigured, loadCloudAdminReviews, loadCloudAdminUsers, requestCloudPasswordReset, resendCloudConfirmation, signInCloud, signUpCloud, submitCloudReview, updateCloudPassword, type CloudReview } from './services/supabase';
 
-const BASE_RIBBON_TABS = ['File', 'Home', 'Create', 'External Data', 'Database Tools', 'Admin', 'Help'] as const;
-type RibbonTab = (typeof BASE_RIBBON_TABS)[number] | 'Table Fields';
+const BASE_RIBBON_TABS = ['File', 'Home', 'Create', 'External Data', 'Database Tools', 'Help', 'Admin'] as const;
+type RibbonTab = (typeof BASE_RIBBON_TABS)[number] | 'Table Fields' | 'Table';
 type AppTheme = 'aviation' | 'light' | 'dark';
 type AppUser = { email: string; role: string; accessToken?: string; refreshToken?: string };
+const STARTER_DATABASE_TEMPLATES = [
+  { id: 'contacts', title: 'Contacts', description: 'People, organizations, email and phone', table: 'Contacts', icon: <Users size={22} />, fields: [
+    { name: 'ID', accessType: 'AutoNumber', isPrimary: true }, { name: 'FullName', accessType: 'Short Text' }, { name: 'Organization', accessType: 'Short Text' }, { name: 'Email', accessType: 'Short Text' }, { name: 'Phone', accessType: 'Short Text' }, { name: 'Notes', accessType: 'Long Text' }
+  ] },
+  { id: 'tasks', title: 'Task tracker', description: 'Tasks, due dates, priorities and status', table: 'Tasks', icon: <FileText size={22} />, fields: [
+    { name: 'ID', accessType: 'AutoNumber', isPrimary: true }, { name: 'Task', accessType: 'Short Text', required: true }, { name: 'DueDate', accessType: 'Date/Time' }, { name: 'Priority', accessType: 'Short Text' }, { name: 'Completed', accessType: 'Yes/No', defaultValue: 'No' }, { name: 'Notes', accessType: 'Long Text' }
+  ] },
+  { id: 'inventory', title: 'Inventory', description: 'Products, stock counts and unit prices', table: 'Inventory', icon: <Database size={22} />, fields: [
+    { name: 'ProductID', accessType: 'AutoNumber', isPrimary: true }, { name: 'ProductName', accessType: 'Short Text', required: true }, { name: 'Category', accessType: 'Short Text' }, { name: 'Quantity', accessType: 'Number', defaultValue: '0' }, { name: 'UnitPrice', accessType: 'Currency' }, { name: 'ReorderLevel', accessType: 'Number', defaultValue: '0' }
+  ] }
+] satisfies { id: string; title: string; description: string; table: string; icon: React.ReactNode; fields: FieldDef[] }[];
 
 export default function App() {
   const [theme, setTheme] = useState<AppTheme>(() => {
@@ -21,6 +33,7 @@ export default function App() {
   });
   const [clockTime, setClockTime] = useState(() => new Date());
   const [ribbonTab, setRibbonTab] = useState<RibbonTab>('File');
+  const [ribbonCollapsed, setRibbonCollapsed] = useState(false);
   const [filePage, setFilePage] = useState<'Home' | 'New' | 'Open' | 'Info'>('Home');
   const [recentDbs, setRecentDbs] = useState<{ name: string; path: string }[]>(() => {
     try {
@@ -50,6 +63,9 @@ export default function App() {
   const [adminUsers, setAdminUsers] = useState<any[]>([]);
   const [adminReviews, setAdminReviews] = useState<CloudReview[]>([]);
   const [queryWizardOpen, setQueryWizardOpen] = useState<boolean>(false);
+  const [fieldAddRequest, setFieldAddRequest] = useState<{ sequence: number; accessType: string } | null>(null);
+  const [commandSearch, setCommandSearch] = useState('');
+  const [commandSearchOpen, setCommandSearchOpen] = useState(false);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -128,6 +144,10 @@ export default function App() {
         event.preventDefault();
         setNavCollapsed((collapsed) => !collapsed);
       }
+      if (event.ctrlKey && event.key === 'F1') {
+        event.preventDefault();
+        setRibbonCollapsed((collapsed) => !collapsed);
+      }
     };
     window.addEventListener('keydown', onShortcut);
     return () => window.removeEventListener('keydown', onShortcut);
@@ -197,6 +217,20 @@ export default function App() {
     setActiveTabId(tab.id);
   }, []);
 
+  const enterDatabase = (info: DbInfo, message: string) => {
+    setDbInfo(info);
+    rememberDatabase(info);
+    const firstTable = info.tables[0];
+    const initialTab: OpenTab | null = firstTable
+      ? { id: `data:${firstTable}`, title: firstTable, type: 'table-datasheet', name: firstTable }
+      : null;
+    setTabs(initialTab ? [initialTab] : []);
+    setActiveTabId(initialTab?.id ?? null);
+    setRibbonTab('Home');
+    setFilePage('Home');
+    setStatusMsg(message);
+  };
+
   const closeTab = (id: string) => {
     setTabs((prev) => {
       const next = prev.filter((t) => t.id !== id);
@@ -207,17 +241,45 @@ export default function App() {
 
   const handleNewDb = async () => {
     try {
-      const info = await window.openAccess.createDatabase();
-      if (info) {
-        setDbInfo(info);
-        rememberDatabase(info);
-        setTabs([]);
-        setActiveTabId(null);
-        setRibbonTab('Home');
-        setStatusMsg(`Created ${info.name}`);
+      const created = await window.openAccess.createDatabase();
+      if (!created) return;
+      let info = created;
+      let message = `Created ${created.name}`;
+      try {
+        await window.openAccess.createTable('Table1', [
+          { name: 'ID', accessType: 'AutoNumber', isPrimary: true }
+        ]);
+      } catch (error: any) {
+        message = `Created ${created.name}; starter table could not be created: ${error?.message || 'unknown error'}`;
       }
+      try {
+        info = await window.openAccess.getDatabaseInfo();
+        if (message === `Created ${created.name}`) message = `Created ${info.name} · Table1 is open in Datasheet View`;
+      } catch (error: any) {
+        message += ` · Opened the new database, but could not refresh its object list: ${error?.message || 'unknown error'}`;
+      }
+      enterDatabase(info, message);
     } catch (error: any) {
       setStatusMsg(`Could not create database: ${error?.message || 'unknown error'}`);
+    }
+  };
+
+  const handleNewTemplate = async (template: (typeof STARTER_DATABASE_TEMPLATES)[number]) => {
+    try {
+      const created = await window.openAccess.createDatabase();
+      if (!created) return;
+      let message = `Created ${template.title} database · ${template.table} is open in Datasheet View`;
+      try {
+        await window.openAccess.createTable(template.table, template.fields);
+      } catch (error: any) {
+        message = `Created ${created.name}; could not add ${template.table}: ${error?.message || 'unknown error'}`;
+      }
+      let info = created;
+      try { info = await window.openAccess.getDatabaseInfo(); }
+      catch (error: any) { message += ` · Opened the database, but could not refresh its object list: ${error?.message || 'unknown error'}`; }
+      enterDatabase(info, message);
+    } catch (error: any) {
+      setStatusMsg(`Could not create ${template.title} database: ${error?.message || 'unknown error'}`);
     }
   };
 
@@ -225,12 +287,7 @@ export default function App() {
     try {
       const info = await window.openAccess.openDatabase();
       if (info) {
-        setDbInfo(info);
-        rememberDatabase(info);
-        setTabs([]);
-        setActiveTabId(null);
-        setRibbonTab('Home');
-        setStatusMsg(`Opened ${info.name}`);
+        enterDatabase(info, info.tables.length ? `Opened ${info.name} · ${info.tables[0]} is open in Datasheet View` : `Opened ${info.name}`);
       }
     } catch (error: any) {
       setStatusMsg(`Could not open database: ${error.message}`);
@@ -251,34 +308,28 @@ export default function App() {
     try {
       const info = await window.openAccess.openDatabase(filePath);
       if (!info) return;
-      setDbInfo(info);
-      rememberDatabase(info);
-      setTabs([]);
-      setActiveTabId(null);
-      setRibbonTab('Home');
-      setStatusMsg(`Opened ${info.name}`);
+      enterDatabase(info, info.tables.length ? `Opened ${info.name} · ${info.tables[0]} is open in Datasheet View` : `Opened ${info.name}`);
     } catch (e: any) {
-      const next = recentDbs.filter((item) => item.path !== filePath);
-      setRecentDbs(next);
-      localStorage.setItem('oa_recent_dbs', JSON.stringify(next));
-      setStatusMsg(`Could not open recent database: ${e.message}`);
+      setStatusMsg(`Could not open recent database: ${e.message}. The recent-file shortcut has been kept so you can retry.`);
     }
   };
 
-  const handleNewTable = () => {
+  const handleNewTable = (openInDesign = false) => {
     if (!dbInfo) return;
     setNameModal({
-      title: 'Create New Table',
+      title: openInDesign ? 'Create Table in Design View' : 'Create New Table',
       value: `Table${dbInfo.tables.length + 1}`,
       onConfirm: async (name) => {
         try {
           await window.openAccess.createTable(name, [
-            { name: 'ID', accessType: 'AutoNumber', isPrimary: true },
-            { name: 'Title', accessType: 'Short Text', required: false }
+            { name: 'ID', accessType: 'AutoNumber', isPrimary: true }
           ]);
           await refreshDb();
-          openTab({ id: `design:${name}`, title: `${name} (Design)`, type: 'table-design', name });
-          setStatusMsg(`Created table ${name}`);
+          openTab(openInDesign
+            ? { id: `design:${name}`, title: `${name} (Design)`, type: 'table-design', name }
+            : { id: `data:${name}`, title: name, type: 'table-datasheet', name });
+          setRibbonTab('Home');
+          setStatusMsg(`Created table ${name} in ${openInDesign ? 'Design' : 'Datasheet'} View`);
         } catch (err: any) {
           setStatusMsg(`Error creating table: ${err.message}`);
         }
@@ -304,9 +355,30 @@ export default function App() {
     });
   };
 
+  const requestFieldAdd = (accessType: string) => {
+    setFieldAddRequest((previous) => ({ sequence: (previous?.sequence ?? 0) + 1, accessType }));
+  };
+
   const activeTab = tabs.find((t) => t.id === activeTabId) || null;
   const isTableActive = activeTab && (activeTab.type === 'table-datasheet' || activeTab.type === 'table-design');
-  const visibleRibbonTabs: RibbonTab[] = isTableActive ? [...BASE_RIBBON_TABS, 'Table Fields'] : [...BASE_RIBBON_TABS];
+  const visibleRibbonTabs: RibbonTab[] = isTableActive ? [...BASE_RIBBON_TABS, 'Table Fields', 'Table'] : [...BASE_RIBBON_TABS];
+  const commandActions: { label: string; keywords: string; disabled: boolean; run: () => void }[] = [
+    { label: 'Create Table', keywords: 'new table datasheet', disabled: !dbInfo, run: () => handleNewTable() },
+    { label: 'Create Table in Design View', keywords: 'new table designer fields', disabled: !dbInfo, run: () => handleNewTable(true) },
+    { label: 'Create Query', keywords: 'query design sql', disabled: !dbInfo, run: () => handleNewObject('query', 'Query', { sql: 'SELECT 1 AS Result;' }) },
+    { label: 'Create Form', keywords: 'form design', disabled: !dbInfo || !dbInfo.tables.length, run: () => handleNewObject('form', 'Form', { tableName: dbInfo?.tables[0] || '', controls: [] }) },
+    { label: 'Create Report', keywords: 'report design print', disabled: !dbInfo || !dbInfo.tables.length, run: () => handleNewObject('report', 'Report', { tableName: dbInfo?.tables[0] || '', title: 'Report' }) },
+    { label: 'Switch to Datasheet View', keywords: 'table datasheet view', disabled: !activeTab || activeTab.type !== 'table-design', run: () => { if (activeTab) openTab({ id: `data:${activeTab.name}`, title: activeTab.name, type: 'table-datasheet', name: activeTab.name }); } },
+    { label: 'Switch to Design View', keywords: 'table design view', disabled: !activeTab || activeTab.type !== 'table-datasheet', run: () => { if (activeTab) openTab({ id: `design:${activeTab.name}`, title: `${activeTab.name} (Design)`, type: 'table-design', name: activeTab.name }); } },
+  ];
+  const matchingCommands = commandSearch.trim()
+    ? commandActions.filter((command) => !command.disabled && `${command.label} ${command.keywords}`.toLowerCase().includes(commandSearch.trim().toLowerCase())).slice(0, 7)
+    : [];
+  const runCommand = (command: (typeof commandActions)[number]) => {
+    command.run();
+    setCommandSearch('');
+    setCommandSearchOpen(false);
+  };
 
   return (
     <div className="app-shell">
@@ -345,9 +417,35 @@ export default function App() {
             {t}
           </button>
         ))}
+        <div className="command-search-shell">
+          <Search size={15} aria-hidden="true" />
+          <input
+            aria-label="Tell me what you want to do"
+            aria-expanded={commandSearchOpen && matchingCommands.length > 0}
+            placeholder="Tell me what you want to do"
+            value={commandSearch}
+            onFocus={() => setCommandSearchOpen(true)}
+            onChange={(event) => { setCommandSearch(event.target.value); setCommandSearchOpen(true); }}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') { setCommandSearch(''); setCommandSearchOpen(false); }
+              if (event.key === 'Enter' && matchingCommands[0]) { event.preventDefault(); runCommand(matchingCommands[0]); }
+            }}
+            onBlur={() => window.setTimeout(() => setCommandSearchOpen(false), 120)}
+          />
+          {commandSearchOpen && commandSearch.trim() && (
+            <div className="command-search-results" role="listbox" aria-label="Matching commands">
+              {matchingCommands.length ? matchingCommands.map((command) => (
+                <button key={command.label} type="button" role="option" className="command-search-result" onMouseDown={(event) => event.preventDefault()} onClick={() => runCommand(command)}>
+                  <Search size={14} aria-hidden="true" /><span>{command.label}</span><ChevronRight size={14} aria-hidden="true" />
+                </button>
+              )) : <div className="command-search-empty">No matching commands</div>}
+            </div>
+          )}
+        </div>
+        {ribbonTab !== 'File' && <button className="ribbon-collapse" aria-label={ribbonCollapsed ? 'Expand ribbon' : 'Collapse ribbon'} title={`${ribbonCollapsed ? 'Expand' : 'Collapse'} Ribbon (Ctrl+F1)`} onClick={() => setRibbonCollapsed((collapsed) => !collapsed)}>{ribbonCollapsed ? <ChevronDown size={14} /> : <ChevronUp size={14} />}</button>}
       </div>
 
-      <div className={`ribbon-bar ${ribbonTab === 'File' ? 'ribbon-bar-hidden' : ''}`}>
+      <div className={`ribbon-bar ${ribbonTab === 'File' || ribbonCollapsed ? 'ribbon-bar-hidden' : ''}`}>
         {ribbonTab === 'File' && (
           <>
             <button className="ribbon-btn" onClick={handleNewDb}><Plus size={16} />New DB</button>
@@ -377,7 +475,10 @@ export default function App() {
 
         {ribbonTab === 'Create' && (
           <>
-            <RibbonGroup label="Tables"><button className="ribbon-btn" disabled={!dbInfo} onClick={handleNewTable}><Table2 size={16} />Table</button></RibbonGroup>
+            <RibbonGroup label="Tables">
+              <button className="ribbon-btn" disabled={!dbInfo} onClick={() => handleNewTable(false)}><Table2 size={16} />Table</button>
+              <button className="ribbon-btn" disabled={!dbInfo} onClick={() => handleNewTable(true)}><Wrench size={16} />Table Design</button>
+            </RibbonGroup>
             <RibbonGroup label="Queries">
               <button className="ribbon-btn" disabled={!dbInfo} onClick={() => setQueryWizardOpen(true)}><Search size={16} />Query Wizard</button>
               <button className="ribbon-btn" disabled={!dbInfo} onClick={() => handleNewObject('query', 'Query', { sql: 'SELECT 1 AS Result;' })}><Search size={16} />Query Design</button>
@@ -465,12 +566,39 @@ export default function App() {
         )}
 
         {ribbonTab === 'Table Fields' && isTableActive && activeTab && (
-          <RibbonGroup label="Views">
-            <button className="ribbon-btn" onClick={() => {
-              const nextType = activeTab.type === 'table-datasheet' ? 'table-design' : 'table-datasheet';
-              openTab({ id: `${nextType === 'table-design' ? 'design' : 'data'}:${activeTab.name}`, title: nextType === 'table-design' ? `${activeTab.name} (Design)` : activeTab.name, type: nextType, name: activeTab.name });
-            }}><Wrench size={16} />Switch View</button>
-          </RibbonGroup>
+          <>
+            <RibbonGroup label="Views">
+              <button className="ribbon-btn" onClick={() => {
+                const nextType = activeTab.type === 'table-datasheet' ? 'table-design' : 'table-datasheet';
+                openTab({ id: `${nextType === 'table-design' ? 'design' : 'data'}:${activeTab.name}`, title: nextType === 'table-design' ? `${activeTab.name} (Design)` : activeTab.name, type: nextType, name: activeTab.name });
+              }}><Wrench size={16} />Switch View</button>
+            </RibbonGroup>
+            <RibbonGroup label="Add Field">
+              {(['Short Text', 'Number', 'Currency', 'Date/Time', 'Yes/No'] as const).map((type) => (
+                <button key={type} type="button" className="ribbon-btn ribbon-field-type" disabled={activeTab.type !== 'table-datasheet'} title={`Add a ${type} field`} onClick={() => requestFieldAdd(type)}>
+                  <span aria-hidden="true">{type === 'Short Text' ? 'Aa' : type === 'Number' ? '123' : type === 'Currency' ? '$' : type === 'Date/Time' ? '◷' : '✓'}</span>{type}
+                </button>
+              ))}
+              <button type="button" className="ribbon-btn" disabled={activeTab.type !== 'table-datasheet'} title="Choose a field type and name" onClick={() => requestFieldAdd('Short Text')}><Plus size={16} />More Fields</button>
+            </RibbonGroup>
+            <RibbonGroup label="Field Properties">
+              <button className="ribbon-btn" onClick={() => openTab({ id: `design:${activeTab.name}`, title: `${activeTab.name} (Design)`, type: 'table-design', name: activeTab.name })}><Wrench size={16} />Properties &amp; Validation</button>
+            </RibbonGroup>
+          </>
+        )}
+
+        {ribbonTab === 'Table' && isTableActive && activeTab && (
+          <>
+            <RibbonGroup label="Views">
+              <button className="ribbon-btn" disabled={activeTab.type === 'table-datasheet'} onClick={() => openTab({ id: `data:${activeTab.name}`, title: activeTab.name, type: 'table-datasheet', name: activeTab.name })}><Table2 size={16} />Datasheet View</button>
+              <button className="ribbon-btn" disabled={activeTab.type === 'table-design'} onClick={() => openTab({ id: `design:${activeTab.name}`, title: `${activeTab.name} (Design)`, type: 'table-design', name: activeTab.name })}><Wrench size={16} />Design View</button>
+            </RibbonGroup>
+            <RibbonGroup label="Table">
+              <button className="ribbon-btn" onClick={async () => { await refreshDb(); setStatusMsg(`Refreshed ${activeTab.name}`); }}><RefreshCw size={16} />Refresh</button>
+              <button className="ribbon-btn" onClick={() => setNameModal({ title: `Rename ${activeTab.name}`, value: activeTab.name, onConfirm: async (newName) => { await window.openAccess.renameTable(activeTab.name, newName); await refreshDb(); openTab({ id: `${activeTab.type === 'table-design' ? 'design' : 'data'}:${newName}`, title: activeTab.type === 'table-design' ? `${newName} (Design)` : newName, type: activeTab.type, name: newName }); setStatusMsg(`Renamed table to ${newName}`); } })}><FileCode2 size={16} />Rename</button>
+              <button className="ribbon-btn" onClick={() => setConfirmModal({ message: `Delete table “${activeTab.name}” and all of its records?`, onConfirm: async () => { await window.openAccess.dropTable(activeTab.name); closeTab(activeTab.id); await refreshDb(); setStatusMsg(`Deleted table ${activeTab.name}`); } })}><Trash2 size={16} />Delete Table</button>
+            </RibbonGroup>
+          </>
         )}
 
         {ribbonTab === 'Admin' && (
@@ -521,7 +649,10 @@ export default function App() {
                 <h1>Good {clockTime.getHours() < 12 ? 'morning' : clockTime.getHours() < 18 ? 'afternoon' : 'evening'}</h1>
                 <section className="backstage-section">
                   <div className="backstage-section-head"><h2>New</h2><button className="text-action" onClick={() => setFilePage('New')}>More templates →</button></div>
-                  <button className="new-database-card" onClick={handleNewDb}><span className="database-file-icon"><Database size={30} /></span><strong>Blank database</strong><small>Create a new OpenAccess database</small></button>
+                  <div className="starter-template-grid">
+                    <button className="new-database-card" onClick={handleNewDb}><span className="database-file-icon"><Database size={25} /></span><strong>Blank database</strong><small>Start from an empty Access database</small></button>
+                    {STARTER_DATABASE_TEMPLATES.map((template) => <button key={template.id} className="new-database-card starter-template-card" onClick={() => void handleNewTemplate(template)}><span className="database-file-icon">{template.icon}</span><strong>{template.title}</strong><small>{template.description}</small></button>)}
+                  </div>
                 </section>
                 <section className="backstage-section recent-section">
                   <div className="backstage-section-head"><h2>Open</h2><button className="text-action" onClick={() => setFilePage('Open')}>Browse for a database →</button></div>
@@ -535,7 +666,7 @@ export default function App() {
               </>
             )}
             {filePage === 'New' && (
-              <section className="file-page-card"><p className="eyebrow">CREATE</p><h1>Start with a blank database</h1><p>Choose a location and name. You can add tables, queries, forms, reports, and other objects after it opens.</p><button className="btn-accent" onClick={handleNewDb}><Plus size={16} /> Create blank database</button></section>
+              <section className="file-page-card file-template-page"><p className="eyebrow">CREATE</p><h1>Choose a database template</h1><p>Each starter creates a real <code>.accdb</code> file with a useful table design. Choose a save location to get started.</p><div className="starter-template-grid"><button className="new-database-card" onClick={handleNewDb}><span className="database-file-icon"><Database size={25} /></span><strong>Blank database</strong><small>Start with Table1 open in Datasheet View</small></button>{STARTER_DATABASE_TEMPLATES.map((template) => <button key={template.id} className="new-database-card starter-template-card" onClick={() => void handleNewTemplate(template)}><span className="database-file-icon">{template.icon}</span><strong>{template.title}</strong><small>{template.description}</small></button>)}</div></section>
             )}
             {filePage === 'Open' && (
                   <section className="file-page-card"><p className="eyebrow">OPEN</p><h1>Open a database</h1><p>Open an OpenAccess database or work directly with a Microsoft Access <code>.accdb</code> or <code>.mdb</code> file.</p><button className="btn-accent" onClick={handleOpenDb}><FolderOpen size={16} /> Browse for a database</button></section>
@@ -565,7 +696,7 @@ export default function App() {
                   {dbInfo.tables.filter((t) => t.toLowerCase().includes(navSearch.toLowerCase())).map((t) => (
                     <div key={t} className="nav-item" onDoubleClick={() => openTab({ id: `data:${t}`, title: t, type: 'table-datasheet', name: t })}>
                       <span>{t}</span>
-                      <span style={{ display: 'flex', gap: 4 }}>
+                      <span className="nav-item-actions">
                         <button className="nav-open-button" title={`Open ${t} datasheet`} onClick={() => openTab({ id: `data:${t}`, title: t, type: 'table-datasheet', name: t })}><FolderOpen size={13} /><span>Open</span></button>
                         <button className="btn-sec" title={`Design ${t}`} style={{ padding: '1px 5px', fontSize: 11 }} onClick={() => openTab({ id: `design:${t}`, title: `${t} (Design)`, type: 'table-design', name: t })}>Design</button>
                         <button className="btn-sec" title={`Delete table ${t}`} aria-label={`Delete table ${t}`} style={{ padding: '1px 5px', fontSize: 11 }} onClick={() => {
@@ -580,12 +711,13 @@ export default function App() {
                 </NavGroup>
                 {(['query', 'form', 'report', 'macro', 'module'] as ObjectKind[]).map((kind) => {
                   const items = dbInfo.objects.filter((o) => o.kind === kind && o.name.toLowerCase().includes(navSearch.toLowerCase()));
-                  const label = kind.charAt(0).toUpperCase() + kind.slice(1) + 's';
+                  const label = kind === 'query' ? 'Queries' : `${kind.charAt(0).toUpperCase()}${kind.slice(1)}s`;
                   return (
                     <NavGroup key={kind} title={label} collapsed={!!collapsed[kind]} onToggle={() => setCollapsed((c) => ({ ...c, [kind]: !c[kind] }))}>
                       {items.map((o) => (
                         <div key={o.name} className="nav-item" onDoubleClick={() => openTab({ id: `${kind}:${o.name}`, title: o.name, type: kind, name: o.name })}>
                           <span>{o.name}</span>
+                          <span className="nav-item-actions">
                           <button className="nav-open-button" title={`Open ${o.name}`} onClick={() => openTab({ id: `${kind}:${o.name}`, title: o.name, type: kind, name: o.name })}><FolderOpen size={13} /><span>Open</span></button>
                           <button className="btn-sec" title={`Delete ${kind} ${o.name}`} aria-label={`Delete ${kind} ${o.name}`} style={{ padding: '1px 5px', fontSize: 11 }} onClick={() => {
                             setConfirmModal({
@@ -593,6 +725,7 @@ export default function App() {
                               onConfirm: async () => { await window.openAccess.deleteObject(kind, o.name); closeTab(`${kind}:${o.name}`); await refreshDb(); }
                             });
                           }}>×</button>
+                          </span>
                         </div>
                       ))}
                     </NavGroup>
@@ -701,7 +834,7 @@ export default function App() {
               <div className="database-home">
                 <header className="database-home-header">
                   <div><span className="eyebrow">CURRENT DATABASE</span><h1>{dbInfo.name}</h1><code title={dbInfo.path}>{dbInfo.path}</code></div>
-                  <button className="btn-accent" onClick={handleNewTable}><Plus size={15} /> Create table</button>
+                  <button className="btn-accent" onClick={() => handleNewTable()}><Plus size={15} /> Create table</button>
                 </header>
                 <div className="database-home-stats">
                   <div><span>Tables</span><strong>{dbInfo.tables.length}</strong></div>
@@ -711,7 +844,7 @@ export default function App() {
                 <section className="database-home-section">
                   <div className="database-home-section-heading"><div><h2>Start building</h2><p>Choose an object to create in this database.</p></div><button className="text-action" onClick={() => setRibbonTab('Create')}>See Create tools →</button></div>
                   <div className="database-create-grid">
-                    <button className="database-create-card" onClick={handleNewTable}><span><Table2 size={20} /></span><strong>Table</strong><small>Store and organize records</small></button>
+                    <button className="database-create-card" onClick={() => handleNewTable()}><span><Table2 size={20} /></span><strong>Table</strong><small>Store and organize records</small></button>
                     <button className="database-create-card" onClick={() => setQueryWizardOpen(true)}><span><Search size={20} /></span><strong>Query</strong><small>Find and work with data</small></button>
                     <button className="database-create-card" disabled={!dbInfo.tables.length} title={!dbInfo.tables.length ? 'Create a table first' : ''} onClick={() => handleNewObject('form', 'Form', { tableName: dbInfo.tables[0] || '', controls: [] })}><span><LayoutTemplate size={20} /></span><strong>Form</strong><small>Enter records with a friendly layout</small></button>
                     <button className="database-create-card" disabled={!dbInfo.tables.length} title={!dbInfo.tables.length ? 'Create a table first' : ''} onClick={() => handleNewObject('report', 'Report', { tableName: dbInfo.tables[0] || '', title: 'Report' })}><span><FileText size={20} /></span><strong>Report</strong><small>Format and print your data</small></button>
@@ -719,16 +852,16 @@ export default function App() {
                 </section>
                 <section className="database-home-section database-object-section">
                   <div className="database-home-section-heading"><div><h2>Tables</h2><p>Open a datasheet or switch to table design.</p></div><button className="text-action" onClick={() => setRibbonTab('Create')}>Create table →</button></div>
-                  {dbInfo.tables.length ? <div className="database-table-list">{dbInfo.tables.map((table) => <div className="database-table-card" key={table}><span className="database-table-icon"><Table2 size={17} /></span><strong title={table}>{table}</strong><button className="btn-sec" onClick={() => openTab({ id: `data:${table}`, title: table, type: 'table-datasheet', name: table })}>Open datasheet</button><button className="btn-sec" onClick={() => openTab({ id: `design:${table}`, title: `${table} (Design)`, type: 'table-design', name: table })}>Design</button></div>)}</div> : <div className="database-empty-state"><span className="database-empty-icon"><Table2 size={23} /></span><div><strong>This database is ready for its first table</strong><p>Create a table to define fields, then open its datasheet to add records.</p></div><button className="btn-accent" onClick={handleNewTable}>Create first table</button></div>}
+                  {dbInfo.tables.length ? <div className="database-table-list">{dbInfo.tables.map((table) => <div className="database-table-card" key={table}><span className="database-table-icon"><Table2 size={17} /></span><strong title={table}>{table}</strong><button className="btn-sec" onClick={() => openTab({ id: `data:${table}`, title: table, type: 'table-datasheet', name: table })}>Open datasheet</button><button className="btn-sec" onClick={() => openTab({ id: `design:${table}`, title: `${table} (Design)`, type: 'table-design', name: table })}>Design</button></div>)}</div> : <div className="database-empty-state"><span className="database-empty-icon"><Table2 size={23} /></span><div><strong>This database is ready for its first table</strong><p>Create a table to define fields, then open its datasheet to add records.</p></div><button className="btn-accent" onClick={() => handleNewTable()}>Create first table</button></div>}
                 </section>
                 {dbInfo.objects.length > 0 && <section className="database-home-section database-object-section"><div className="database-home-section-heading"><div><h2>Saved objects</h2><p>Continue working on an existing database object.</p></div></div><div className="database-table-list">{dbInfo.objects.map((object) => <button className="database-table-card database-object-card" key={`${object.kind}:${object.name}`} onClick={() => openTab({ id: `${object.kind}:${object.name}`, title: object.name, type: object.kind, name: object.name })}><span className="database-table-icon"><FileText size={17} /></span><strong>{object.name}</strong><small>{object.kind}</small><ChevronRight size={16} /></button>)}</div></section>}
               </div>
             ) : activeTab.type === 'table-datasheet' ? (
-              <AccessDatasheet tableName={activeTab.name} setStatus={setStatusMsg} />
+              <AccessDatasheet tableName={activeTab.name} setStatus={setStatusMsg} fieldAddRequest={fieldAddRequest} />
             ) : activeTab.type === 'table-design' ? (
               <AccessTableDesign tableName={activeTab.name} onSaved={refreshDb} setStatus={setStatusMsg} />
             ) : activeTab.type === 'query' ? (
-              <QueryView name={activeTab.name} dbInfo={dbInfo} onSaved={refreshDb} setStatus={setStatusMsg} />
+              <AccessQueryDesigner name={activeTab.name} dbInfo={dbInfo} onSaved={refreshDb} setStatus={setStatusMsg} />
             ) : activeTab.type === 'form' ? (
               <FormView name={activeTab.name} dbInfo={dbInfo} onSaved={refreshDb} setStatus={setStatusMsg} />
             ) : activeTab.type === 'report' ? (
@@ -1082,95 +1215,6 @@ function RibbonGroup({ label, children }: { label: string; children: React.React
     </div>
   );
 }
-
-const QueryView = React.memo(function QueryView({ name, dbInfo, onSaved, setStatus }: { name: string; dbInfo: DbInfo; onSaved: () => Promise<void>; setStatus: (s: string) => void }) {
-  const obj = dbInfo.objects.find((o) => o.kind === 'query' && o.name === name);
-  const [mode, setMode] = useState<'design' | 'sql'>('design');
-  const [table, setTable] = useState<string>(obj?.definition?.table || dbInfo.tables[0] || '');
-  const [cols, setCols] = useState<string[]>([]);
-  const [selectedCols, setSelectedCols] = useState<string[]>(obj?.definition?.selectedCols || []);
-  const [criteria, setCriteria] = useState<string>(obj?.definition?.criteria || '');
-  const [sortBy, setSortBy] = useState<string>(obj?.definition?.sortBy || '');
-  const [sql, setSql] = useState<string>(obj?.definition?.sql || 'SELECT 1 AS Result;');
-  const [result, setResult] = useState<any>(null);
-  const [err, setErr] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (table) window.openAccess.getTableSchema(table).then((s) => setCols(s.map((f) => f.name)));
-  }, [table]);
-
-  const buildSqlFromDesign = () => {
-    if (!table) return sql;
-    const sel = selectedCols.length > 0 ? selectedCols.map((c) => `"${c}"`).join(', ') : '*';
-    let q = `SELECT ${sel} FROM "${table}"`;
-    if (criteria.trim()) q += ` WHERE ${criteria.trim()}`;
-    if (sortBy.trim()) q += ` ORDER BY "${sortBy.trim()}"`;
-    return q + ';';
-  };
-
-  const run = async () => {
-    setErr(null);
-    const activeSql = mode === 'design' ? buildSqlFromDesign() : sql;
-    if (mode === 'design') setSql(activeSql);
-    try {
-      const res = await window.openAccess.runSql(activeSql);
-      setResult(res);
-      setStatus(`Query ${name} executed`);
-    } catch (e: any) {
-      setErr(e.message);
-    }
-  };
-
-  return (
-    <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 8 }}>
-        <h3>Query: {name}</h3>
-        <div style={{ display: 'flex', gap: 8 }}>
-          <button className="btn-sec" onClick={() => {
-            if (mode === 'design') setSql(buildSqlFromDesign());
-            setMode((m) => (m === 'design' ? 'sql' : 'design'));
-          }}>{mode === 'design' ? 'SQL View' : 'Design View'}</button>
-          <button className="btn-sec" onClick={async () => {
-            const finalSql = mode === 'design' ? buildSqlFromDesign() : sql;
-            await window.openAccess.saveObject('query', name, { sql: finalSql, table, selectedCols, criteria, sortBy });
-            await onSaved();
-            setStatus(`Saved ${name}`);
-          }}>Save Query</button>
-          <button className="btn-accent" onClick={run}>Run</button>
-        </div>
-      </div>
-      {mode === 'design' ? (
-        <div style={{ border: '1px solid var(--border)', padding: 12, borderRadius: 6, marginBottom: 10, display: 'grid', gap: 8 }}>
-          <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-            <label>Table: <select value={table} onChange={(e) => { setTable(e.target.value); setSelectedCols([]); }}>{dbInfo.tables.map((t) => <option key={t}>{t}</option>)}</select></label>
-            <label>Sort By: <select value={sortBy} onChange={(e) => setSortBy(e.target.value)}><option value="">(None)</option>{cols.map((c) => <option key={c}>{c}</option>)}</select></label>
-            <label style={{ flex: 1 }}>Criteria (WHERE): <input style={{ width: '70%' }} placeholder='e.g. ID > 0' value={criteria} onChange={(e) => setCriteria(e.target.value)} /></label>
-          </div>
-          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-            {cols.map((c) => (
-              <label key={c}><input type="checkbox" checked={selectedCols.includes(c)} onChange={(e) => {
-                setSelectedCols((prev) => e.target.checked ? [...prev, c] : prev.filter((x) => x !== c));
-              }} /> {c}</label>
-            ))}
-          </div>
-        </div>
-      ) : (
-        <textarea rows={6} style={{ width: '100%', fontFamily: 'Consolas, monospace' }} value={sql} onChange={(e) => setSql(e.target.value)} />
-      )}
-      {err && <p style={{ color: '#c94f52' }}>{err}</p>}
-      {result?.kind === 'rows' && (
-        <>
-          {result.truncated && <p className="query-limit-note">Showing the first {result.rows.length} rows to keep large results responsive. Add criteria to narrow the query.</p>}
-          <div className="query-results"><table className="grid-table" style={{ marginTop: 12 }}>
-            <thead><tr>{result.columns.map((c: string) => <th key={c}>{c}</th>)}</tr></thead>
-            <tbody>{result.rows.map((r: any, i: number) => <tr key={i}>{result.columns.map((c: string) => <td key={c}>{String(r[c] ?? '')}</td>)}</tr>)}</tbody>
-          </table></div>
-        </>
-      )}
-      {result?.kind === 'exec' && <p style={{ marginTop: 10 }}>Affected rows: {result.changes}</p>}
-    </div>
-  );
-});
 
 const FormView = React.memo(function FormView({ name, dbInfo, onSaved, setStatus }: { name: string; dbInfo: DbInfo; onSaved: () => Promise<void>; setStatus: (s: string) => void }) {
   const obj = dbInfo.objects.find((o) => o.kind === 'form' && o.name === name);

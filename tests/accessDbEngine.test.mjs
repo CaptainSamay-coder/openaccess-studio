@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { AccessDbEngine } from '../engine/accessDbEngine.mjs';
+import { buildQuerySql } from '../src/services/queryDesigner.mjs';
 
 const jarPath = path.resolve('access-engine/target/access-engine.jar');
 const runtimeName = process.platform === 'win32' ? 'java.exe' : 'java';
@@ -24,9 +25,47 @@ suite('AccessDbEngine (.accdb)', () => {
     await engine.createTable('Flights', [
       { name: 'ID', accessType: 'AutoNumber', isPrimary: true },
       { name: 'Callsign', accessType: 'Short Text' },
+      { name: 'LastService', accessType: 'Date/Time' },
+      { name: 'Active', accessType: 'Yes/No' },
+      { name: 'TripCount', accessType: 'Number' },
+      { name: 'HourlyRate', accessType: 'Currency' },
       { name: 'Notes', accessType: 'Long Text' }
     ]);
-    await engine.insertRow('Flights', { Callsign: 'OA,204', Notes: 'Line one\nLine "two"' });
+    await engine.insertRow('Flights', { Callsign: 'OA,204', LastService: '2026-01-02 09:30:00', Active: true, TripCount: 12, HourlyRate: 42.5, Notes: 'Line one\nLine "two"' });
+    expect((await engine.getTableSchema('Flights')).map((field) => field.accessType)).toEqual(['AutoNumber', 'Short Text', 'Date/Time', 'Yes/No', 'Number', 'Currency', 'Long Text']);
+    expect((await engine.getRows('Flights'))[0]).toMatchObject({ Active: true, TripCount: 12, HourlyRate: 42.5 });
+
+    await engine.createTable('Pilots', [
+      { name: 'ID', accessType: 'Number', isPrimary: true },
+      { name: 'Name', accessType: 'Short Text' }
+    ]);
+    await engine.createTable('PilotFlights', [
+      { name: 'ID', accessType: 'Number', isPrimary: true },
+      { name: 'PilotID', accessType: 'Number' },
+      { name: 'Callsign', accessType: 'Short Text' }
+    ]);
+    await engine.insertRow('Pilots', { ID: 7, Name: 'Ada Lovelace' });
+    await engine.insertRow('PilotFlights', { ID: 1, PilotID: 7, Callsign: 'OA204' });
+    const relations = await engine.addRelationship('PilotFlights', 'PilotID', 'Pilots', 'ID', true);
+    const visualQuery = buildQuerySql({
+      tables: ['Pilots', 'PilotFlights'],
+      columns: [
+        { table: 'Pilots', field: 'Name', show: true },
+        { table: 'PilotFlights', field: 'Callsign', show: true, criteria: "Like 'OA%'" }
+      ],
+      relationships: relations
+    });
+    const visualResult = await engine.runSql(visualQuery);
+    expect(visualResult.kind).toBe('rows');
+    expect(visualResult.rows).toEqual([{ 'Pilots.Name': 'Ada Lovelace', 'PilotFlights.Callsign': 'OA204' }]);
+    await engine.saveObject('query', 'PilotDirectory', {
+      sql: visualQuery,
+      tables: ['Pilots', 'PilotFlights'],
+      columns: [
+        { table: 'Pilots', field: 'Name', show: true },
+        { table: 'PilotFlights', field: 'Callsign', show: true, criteria: "Like 'OA%'" }
+      ]
+    });
 
     const csv = await engine.exportCsv('Flights');
     expect(csv).toContain('"OA,204"');
@@ -61,5 +100,8 @@ suite('AccessDbEngine (.accdb)', () => {
     await engine.openDatabase(databasePath);
     expect((await engine.getRows('Flights'))[0]).toMatchObject({ Callsign: 'OA,204', Notes: 'Line one\nLine "two"' });
     expect((await engine.exportJson('FromJson'))).toContain('OA,204');
+    const savedDesign = (await engine.listObjects()).find((object) => object.name === 'PilotDirectory');
+    expect(savedDesign?.definition).toMatchObject({ tables: ['Pilots', 'PilotFlights'], sql: visualQuery });
+    expect((await engine.runSql(savedDesign.definition.sql)).rows).toEqual([{ 'Pilots.Name': 'Ada Lovelace', 'PilotFlights.Callsign': 'OA204' }]);
   }, 120_000);
 });

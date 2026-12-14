@@ -1,12 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Key, Trash2 } from 'lucide-react';
+import { Check, Key, Plus, Trash2, X } from 'lucide-react';
 import type { FieldDef } from '../types';
 
 const ROW_HEIGHT = 28;
 const PAGE_SIZE = 200;
 const VISIBLE_COUNT = 22;
 
-export const AccessDatasheet = React.memo(function AccessDatasheet({ tableName, setStatus }: { tableName: string; setStatus: (s: string) => void }) {
+export const AccessDatasheet = React.memo(function AccessDatasheet({ tableName, setStatus, fieldAddRequest }: { tableName: string; setStatus: (s: string) => void; fieldAddRequest?: { sequence: number; accessType: string } | null }) {
   const [schema, setSchema] = useState<FieldDef[]>([]);
   const [rows, setRows] = useState<Record<string, any>[]>([]);
   const [newRow, setNewRow] = useState<Record<string, any>>({});
@@ -21,6 +21,9 @@ export const AccessDatasheet = React.memo(function AccessDatasheet({ tableName, 
   const [scrollTop, setScrollTop] = useState(0);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [addFieldOpen, setAddFieldOpen] = useState(false);
+  const [newFieldName, setNewFieldName] = useState('Field1');
+  const [newFieldType, setNewFieldType] = useState('Short Text');
   const containerRef = useRef<HTMLDivElement>(null);
   const scrollFrameRef = useRef<number | null>(null);
   const pendingScrollTopRef = useRef(0);
@@ -54,6 +57,13 @@ export const AccessDatasheet = React.memo(function AccessDatasheet({ tableName, 
     });
     return () => { current = false; };
   }, [tableName]);
+
+  useEffect(() => {
+    if (!fieldAddRequest) return;
+    setNewFieldType(fieldAddRequest.accessType);
+    setNewFieldName(`Field${schema.length}`);
+    setAddFieldOpen(true);
+  }, [fieldAddRequest?.sequence]);
 
   useEffect(() => { void loadPage(page); }, [loadPage, page]);
   useEffect(() => {
@@ -118,6 +128,34 @@ export const AccessDatasheet = React.memo(function AccessDatasheet({ tableName, 
     setActiveRowIdx(safeIndex % PAGE_SIZE);
   };
 
+  const addField = async () => {
+    const name = newFieldName.trim();
+    if (!name) {
+      setErrorMsg('Enter a name for the new field.');
+      return;
+    }
+    if (schema.some((field) => field.name.toLowerCase() === name.toLowerCase())) {
+      setErrorMsg(`A field named “${name}” already exists.`);
+      return;
+    }
+    try {
+      setLoading(true);
+      setErrorMsg(null);
+      const nextSchema = await window.openAccess.saveTableDesign(tableName, [
+        ...schema,
+        { name, accessType: newFieldType, required: false }
+      ]);
+      setSchema(nextSchema);
+      setAddFieldOpen(false);
+      setNewFieldName(`Field${nextSchema.length}`);
+      setStatus(`Added ${name} to ${tableName}`);
+    } catch (error: any) {
+      setErrorMsg(error?.message || 'Could not add the field.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   return (
     <div className="datasheet-shell">
       <div className="datasheet-toolbar">
@@ -152,7 +190,7 @@ export const AccessDatasheet = React.memo(function AccessDatasheet({ tableName, 
               const width = colWidths[field.name] || 150;
               const selected = sortCol === field.name;
               return (
-                <div key={field.name} className="datasheet-column-header" style={{ width }}>
+                <div key={field.name} className={`datasheet-column-header ${field.isPrimary ? 'datasheet-primary-header' : ''}`} style={{ width }}>
                   <button type="button" className="datasheet-sort" aria-label={`Sort by ${field.name}${selected ? (sortAsc ? ', ascending' : ', descending') : ''}`} title={`Sort by ${field.name}`} onClick={() => {
                     setSortCol(field.name);
                     setSortAsc(selected ? !sortAsc : true);
@@ -166,6 +204,20 @@ export const AccessDatasheet = React.memo(function AccessDatasheet({ tableName, 
                 </div>
               );
             })}
+            <div className="datasheet-add-field-header">
+              {addFieldOpen ? (
+                <form className="datasheet-add-field-form" onSubmit={(event) => { event.preventDefault(); void addField(); }}>
+                  <select aria-label="New field type" value={newFieldType} onChange={(event) => setNewFieldType(event.target.value)}>
+                    {['Short Text', 'Long Text', 'Number', 'Date/Time', 'Currency', 'Yes/No', 'Hyperlink'].map((type) => <option key={type} value={type}>{type}</option>)}
+                  </select>
+                  <input aria-label="New field name" value={newFieldName} onChange={(event) => setNewFieldName(event.target.value)} onKeyDown={(event) => event.stopPropagation()} />
+                  <button type="submit" aria-label="Add field" title="Add field" disabled={loading}><Check size={14} /></button>
+                  <button type="button" aria-label="Cancel adding field" title="Cancel" onClick={() => setAddFieldOpen(false)}><X size={14} /></button>
+                </form>
+              ) : (
+                <button type="button" className="datasheet-add-field-trigger" onClick={() => { setNewFieldName(`Field${schema.length}`); setAddFieldOpen(true); }}><Plus size={13} />Click to Add</button>
+              )}
+            </div>
             <div className="datasheet-delete-header">Delete</div>
           </div>
 
@@ -198,6 +250,7 @@ export const AccessDatasheet = React.memo(function AccessDatasheet({ tableName, 
                     />
                   </div>
                 ))}
+                <div className="datasheet-cell datasheet-add-field-cell" aria-hidden="true" />
                 <div className="datasheet-delete-cell">
                   <button className="btn-sec" title={`Delete record ${absoluteIndex + 1}`} aria-label={`Delete record ${absoluteIndex + 1}`} onClick={async () => {
                     try {
@@ -228,6 +281,7 @@ export const AccessDatasheet = React.memo(function AccessDatasheet({ tableName, 
                 />
               </div>
             ))}
+            <div className="datasheet-cell datasheet-add-field-cell" aria-hidden="true" />
             <div className="datasheet-delete-cell">
               <button className="btn-accent" disabled={loading} onClick={async () => {
                 try {

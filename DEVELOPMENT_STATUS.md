@@ -2,7 +2,12 @@
 
 **Created by Captain Samay**
 
-## Version 1.06 development — 6–7 meme theme (2026-12-15)
+## Version 1.0.7 release follow-up (2026-12-15)
+- The v1.0.6 Git tag was pushed, but its GitHub Actions run failed before publishing assets. Ubuntu exposed a platform-specific test fixture: `tests/ipcSecurity.test.mjs` used a Windows-only file URL. The fixture now builds its URL from a platform-appropriate path.
+- The first v1.0.7 release candidate carries the v1.0.6 feature set, the new All Rights Reserved license notice, and the IPC-test portability fix. Do not consider it released until the tagged Windows and Linux CI jobs succeed and the release assets are present.
+- Verified on Windows: full suite passes 51/51 tests; production build succeeds; local Windows NSIS packaging succeeds and emits matching `latest.yml` metadata. The first cross-platform v1.0.6 CI run failed only in the IPC test fixture before packaging; the corrected workflow still requires its own Linux verification.
+
+## Version 1.0.6 development — 6–7 meme theme (2026-12-15)
 - Replaced the mistaken dark “6–7 Courtside” appearance with a light ivory-and-purple theme based on the supplied 6–7 meme reference. Updated the theme picker label and indicator, window chrome, ribbon, navigation pane, active document/view states, and datasheet accents. The reference is used for palette and mood; its watermark and camera overlay are not included.
 - Added right-click document-tab actions for Close, Close Others, and Close All. Group close runs through each open form's existing dirty-change guard in sequence, preserving its discard/cancel choice.
 - Turned the Navigation Pane heading into a working object-type filter for tables, queries, forms, reports, and macros/modules; text search continues to filter within the selected type.

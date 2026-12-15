@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
 
 const require = createRequire(import.meta.url);
 const { isTrustedRendererEvent, isTrustedRendererUrl } = require('../electron/ipcSecurity.cjs');
 
 describe('Electron renderer IPC boundary', () => {
-  const appHtmlPath = 'C:/OpenAccessStudio/dist/index.html';
-  const appUrl = 'file:///C:/OpenAccessStudio/dist/index.html';
+  const appHtmlPath = process.platform === 'win32'
+    ? 'C:/OpenAccessStudio/dist/index.html'
+    : '/opt/OpenAccessStudio/dist/index.html';
+  const appUrl = pathToFileURL(appHtmlPath).href;
 
   it('accepts the exact local renderer document', () => {
     expect(isTrustedRendererUrl(appUrl, '', appHtmlPath)).toBe(true);

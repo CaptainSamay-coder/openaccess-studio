@@ -1,19 +1,23 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Database, FolderOpen, Plus, Save, Trash2, RefreshCw, Table2, FileCode2,
   LayoutTemplate, FileText, Play, Plane, GitBranch, Download, Upload,
-  Wrench, HelpCircle, X, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Search, Users, Shield, Star, LogIn
+  Wrench, HelpCircle, X, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Search, Users, Shield, Star, LogIn, Share2, Mail, Sparkles
 } from 'lucide-react';
 import type { DbInfo, FieldDef, ObjectKind, OpenTab, UpdateStatus } from './types';
 import { AccessDatasheet } from './components/AccessDatasheet';
 import { AccessTableDesign } from './components/AccessTableDesign';
 import { AccessQueryDesigner } from './components/AccessQueryDesigner';
+import { DatabaseDocumenterDialog } from './components/DatabaseDocumenterDialog';
+import { RelationshipDesigner } from './components/RelationshipDesigner';
+import { verifyVipThemePin } from './services/themeGate.mjs';
 import { isSupabaseConfigured, loadCloudAdminReviews, loadCloudAdminUsers, requestCloudPasswordReset, resendCloudConfirmation, signInCloud, signUpCloud, submitCloudReview, updateCloudPassword, type CloudReview } from './services/supabase';
 
 const BASE_RIBBON_TABS = ['File', 'Home', 'Create', 'External Data', 'Database Tools', 'Help', 'Admin'] as const;
 type RibbonTab = (typeof BASE_RIBBON_TABS)[number] | 'Table Fields' | 'Table';
-type AppTheme = 'aviation' | 'light' | 'dark';
+type AppTheme = 'aviation' | 'light' | 'dark' | 'six-seven' | 'studio' | 'vip-aurora';
 type AppUser = { email: string; role: string; accessToken?: string; refreshToken?: string };
+const VIP_THEME_PIN_SHA256 = String(((import.meta as any).env || {}).VITE_VIP_THEME_PIN_SHA256 || '').trim().toLowerCase();
 const STARTER_DATABASE_TEMPLATES = [
   { id: 'contacts', title: 'Contacts', description: 'People, organizations, email and phone', table: 'Contacts', icon: <Users size={22} />, fields: [
     { name: 'ID', accessType: 'AutoNumber', isPrimary: true }, { name: 'FullName', accessType: 'Short Text' }, { name: 'Organization', accessType: 'Short Text' }, { name: 'Email', accessType: 'Short Text' }, { name: 'Phone', accessType: 'Short Text' }, { name: 'Notes', accessType: 'Long Text' }
@@ -26,11 +30,102 @@ const STARTER_DATABASE_TEMPLATES = [
   ] }
 ] satisfies { id: string; title: string; description: string; table: string; icon: React.ReactNode; fields: FieldDef[] }[];
 
+function formControlTypeForAccessType(accessType: string): 'text' | 'number' | 'date' | 'checkbox' | 'textarea' {
+  if (accessType === 'Yes/No') return 'checkbox';
+  if (accessType === 'Long Text') return 'textarea';
+  if (['Number', 'Currency', 'Large Number'].includes(accessType)) return 'number';
+  if (accessType === 'Date/Time') return 'date';
+  return 'text';
+}
+
+type FormControlType = 'text' | 'number' | 'date' | 'checkbox' | 'textarea' | 'label' | 'button';
+type FormCommand = 'save' | 'new' | 'first' | 'previous' | 'next' | 'last';
+type FormControlDefinition = { field: string; label: string; type: FormControlType; action?: FormCommand };
+type FormControlItem = { kind: 'unbound'; control: FormControlDefinition; index: number } | { kind: 'bound'; control: FormControlDefinition; index: number; field: FieldDef };
+
+function accessYesNoValue(value: unknown): boolean {
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'number') return value !== 0;
+  return ['1', '-1', 'true', 'yes', 'y', 'on'].includes(String(value ?? '').trim().toLowerCase());
+}
+
+function isValidYesNoValue(value: unknown): boolean {
+  if (value === null || value === undefined || value === '') return true;
+  if (typeof value === 'boolean' || typeof value === 'number') return true;
+  return ['0', '1', '-1', 'true', 'false', 'yes', 'no', 'y', 'n', 'on', 'off'].includes(String(value).trim().toLowerCase());
+}
+
+function formDateTimeValue(value: unknown): string {
+  const text = String(value ?? '').trim();
+  if (!text) return '';
+  const match = /^(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}:\d{2})(?::(\d{2})(\.\d+)?)?)?$/.exec(text);
+  if (!match) return '';
+  const [year, month, day] = match[1].split('-').map(Number);
+  const [hour = 0, minute = 0] = (match[2] || '00:00').split(':').map(Number);
+  const second = Number(match[3] || 0);
+  const check = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+  if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day || hour > 23 || minute > 59 || second > 59) return '';
+  return `${match[1]}T${match[2] || '00:00'}${match[3] ? `:${match[3]}${match[4] || ''}` : ''}`;
+}
+
+function sameFormValue(field: FieldDef, left: unknown, right: unknown): boolean {
+  if (field.accessType === 'Yes/No') return accessYesNoValue(left) === accessYesNoValue(right);
+  if (field.accessType === 'Date/Time') {
+    const normalizedLeft = formDateTimeValue(left);
+    const normalizedRight = formDateTimeValue(right);
+    return normalizedLeft && normalizedRight ? normalizedLeft === normalizedRight : String(left ?? '') === String(right ?? '');
+  }
+  return String(left ?? '') === String(right ?? '');
+}
+
+function normalizedFormRecord(draft: Record<string, any>, schema: FieldDef[], fieldsToNormalize?: Set<string>): Record<string, any> {
+  const record = { ...draft };
+  for (const field of schema) {
+    if (!Object.prototype.hasOwnProperty.call(record, field.name)) continue;
+    if (fieldsToNormalize && !fieldsToNormalize.has(field.name)) continue;
+    if (field.accessType === 'Yes/No') {
+      if (!isValidYesNoValue(record[field.name])) throw new Error(`“${field.name}” must be Yes or No.`);
+      record[field.name] = record[field.name] === null || record[field.name] === undefined || record[field.name] === '' ? null : accessYesNoValue(record[field.name]) ? 1 : 0;
+    }
+    if (field.accessType === 'Date/Time') {
+      const raw = String(record[field.name] ?? '').trim();
+      const value = formDateTimeValue(raw);
+      if (raw && !value) throw new Error(`“${field.name}” must contain a valid date and time.`);
+      record[field.name] = value ? value.replace('T', ' ') + (value.length === 16 ? ':00' : '') : null;
+    }
+    if (['Number', 'Currency'].includes(field.accessType)) {
+      const raw = String(record[field.name] ?? '').trim();
+      if (!raw) record[field.name] = null;
+      else {
+        const numericValue = Number(raw);
+        if (!Number.isFinite(numericValue)) throw new Error(`“${field.name}” must contain a valid number.`);
+        record[field.name] = numericValue;
+      }
+    }
+    if (field.accessType === 'Large Number') {
+      const raw = String(record[field.name] ?? '').trim();
+      if (!raw) record[field.name] = null;
+      else {
+        if (!/^[+-]?\d+$/.test(raw)) throw new Error(`“${field.name}” must contain a whole number.`);
+        const integerValue = BigInt(raw);
+        if (integerValue < -(2n ** 63n) || integerValue > (2n ** 63n) - 1n) throw new Error(`“${field.name}” is outside the supported 64-bit integer range.`);
+        record[field.name] = raw;
+      }
+    }
+  }
+  return record;
+}
+
 export default function App() {
   const [theme, setTheme] = useState<AppTheme>(() => {
     const saved = localStorage.getItem('oa_theme');
-    return saved === 'light' || saved === 'dark' || saved === 'aviation' ? saved : 'aviation';
+    return saved === 'light' || saved === 'dark' || saved === 'aviation' || saved === 'six-seven' || saved === 'studio' ? saved : 'aviation';
   });
+  const [vipThemeUnlocked, setVipThemeUnlocked] = useState(false);
+  const [vipThemeDialogOpen, setVipThemeDialogOpen] = useState(false);
+  const [vipBehindScenesOpen, setVipBehindScenesOpen] = useState(false);
+  const [vipThemePassphrase, setVipThemePassphrase] = useState('');
+  const [vipThemeError, setVipThemeError] = useState('');
   const [clockTime, setClockTime] = useState(() => new Date());
   const [ribbonTab, setRibbonTab] = useState<RibbonTab>('File');
   const [ribbonCollapsed, setRibbonCollapsed] = useState(false);
@@ -44,7 +139,11 @@ export default function App() {
   const [dbInfo, setDbInfo] = useState<DbInfo | null>(null);
   const [tabs, setTabs] = useState<OpenTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
+  const [tabMenu, setTabMenu] = useState<{ x: number; y: number; tabId: string } | null>(null);
+  const tabMenuRef = useRef<HTMLDivElement>(null);
+  const tabNavigationGuards = useRef(new Map<string, (action: () => void) => void>());
   const [navSearch, setNavSearch] = useState('');
+  const [navObjectFilter, setNavObjectFilter] = useState<'all' | 'tables' | 'query' | 'form' | 'report' | 'automation'>('all');
   const [navCollapsed, setNavCollapsed] = useState(false);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [statusMsg, setStatusMsg] = useState('Ready');
@@ -53,6 +152,8 @@ export default function App() {
   const [dismissedUpdate, setDismissedUpdate] = useState('');
   const [nameModal, setNameModal] = useState<{ title: string; value: string; onConfirm: (val: string) => Promise<void> } | null>(null);
   const [confirmModal, setConfirmModal] = useState<{ message: string; onConfirm: () => Promise<void> } | null>(null);
+  const [accessImportSummary, setAccessImportSummary] = useState<any | null>(null);
+  const [shareDialogOpen, setShareDialogOpen] = useState(false);
   const [usersModal, setUsersModal] = useState<boolean>(false);
   const [loginModal, setLoginModal] = useState<boolean>(false);
   const [adminLoginMode, setAdminLoginMode] = useState(false);
@@ -63,6 +164,8 @@ export default function App() {
   const [adminUsers, setAdminUsers] = useState<any[]>([]);
   const [adminReviews, setAdminReviews] = useState<CloudReview[]>([]);
   const [queryWizardOpen, setQueryWizardOpen] = useState<boolean>(false);
+  const [tablePropertiesTarget, setTablePropertiesTarget] = useState<string | null>(null);
+  const [databaseDocumenterOpen, setDatabaseDocumenterOpen] = useState(false);
   const [fieldAddRequest, setFieldAddRequest] = useState<{ sequence: number; accessType: string } | null>(null);
   const [commandSearch, setCommandSearch] = useState('');
   const [commandSearchOpen, setCommandSearchOpen] = useState(false);
@@ -71,6 +174,27 @@ export default function App() {
     document.documentElement.setAttribute('data-theme', theme);
     localStorage.setItem('oa_theme', theme);
   }, [theme]);
+
+  const unlockVipTheme = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setVipThemeError('');
+    if (!VIP_THEME_PIN_SHA256) {
+      setVipThemeError('The VIP theme PIN is not configured in this build.');
+      return;
+    }
+    try {
+      if (!(await verifyVipThemePin(vipThemePassphrase, VIP_THEME_PIN_SHA256))) {
+        setVipThemeError('That PIN did not unlock the VIP theme.');
+        return;
+      }
+      setVipThemeUnlocked(true);
+      setTheme('vip-aurora');
+      setVipThemeDialogOpen(false);
+      setVipThemePassphrase('');
+    } catch {
+      setVipThemeError('The passphrase could not be checked in this app session.');
+    }
+  };
 
   useEffect(() => {
     // Remove the previous prototype's client-side API-key storage; cloud access now uses a publishable key and RLS.
@@ -184,6 +308,16 @@ export default function App() {
     }
   }, []);
 
+  const runCompactAndRepair = useCallback(async () => {
+    try {
+      const result = await window.openAccess.compactAndRepair();
+      setStatusMsg(`Compact & Repair: ${result.detail}`);
+      await refreshDb();
+    } catch (error) {
+      setStatusMsg(`Compact & Repair failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }, [refreshDb]);
+
   const loadAdminData = useCallback(async () => {
     const localUsers = dbInfo ? await window.openAccess.listUsers() : [];
     setAdminUsers(localUsers);
@@ -212,10 +346,30 @@ export default function App() {
     });
   };
 
-  const openTab = useCallback((tab: OpenTab) => {
-    setTabs((prev) => (prev.some((t) => t.id === tab.id) ? prev : [...prev, tab]));
-    setActiveTabId(tab.id);
+  const registerTabNavigationGuard = useCallback((id: string, guard: (action: () => void) => void) => {
+    tabNavigationGuards.current.set(id, guard);
+    return () => {
+      if (tabNavigationGuards.current.get(id) === guard) tabNavigationGuards.current.delete(id);
+    };
   }, []);
+
+  const afterActiveTabGuard = (action: () => void) => {
+    const guard = activeTabId ? tabNavigationGuards.current.get(activeTabId) : null;
+    if (guard) guard(action);
+    else action();
+  };
+
+  const openTab = useCallback((tab: OpenTab) => {
+    const activate = () => {
+      setTabs((prev) => (prev.some((t) => t.id === tab.id) ? prev : [...prev, tab]));
+      setActiveTabId(tab.id);
+    };
+    if (activeTabId && activeTabId !== tab.id) {
+      const guard = tabNavigationGuards.current.get(activeTabId);
+      if (guard) { guard(activate); return; }
+    }
+    activate();
+  }, [activeTabId]);
 
   const enterDatabase = (info: DbInfo, message: string) => {
     setDbInfo(info);
@@ -232,14 +386,53 @@ export default function App() {
   };
 
   const closeTab = (id: string) => {
-    setTabs((prev) => {
+    const close = () => setTabs((prev) => {
       const next = prev.filter((t) => t.id !== id);
       if (activeTabId === id) setActiveTabId(next[next.length - 1]?.id ?? null);
       return next;
     });
+    const guard = tabNavigationGuards.current.get(id);
+    if (guard) guard(close);
+    else close();
   };
 
-  const handleNewDb = async () => {
+  const closeTabSequence = (ids: string[]) => {
+    const closeAt = (index: number) => {
+      if (index >= ids.length) return;
+      const id = ids[index];
+      const remove = () => {
+        setTabs((previous) => {
+          const next = previous.filter((tab) => tab.id !== id);
+          if (activeTabId === id) setActiveTabId(next[next.length - 1]?.id ?? null);
+          return next;
+        });
+        closeAt(index + 1);
+      };
+      const guard = tabNavigationGuards.current.get(id);
+      if (guard) guard(remove);
+      else remove();
+    };
+    closeAt(0);
+  };
+
+  useEffect(() => {
+    if (!tabMenu) return;
+    tabMenuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus();
+    const dismissOutside = (event: PointerEvent) => {
+      if (!tabMenuRef.current?.contains(event.target as Node)) setTabMenu(null);
+    };
+    const dismissEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setTabMenu(null);
+    };
+    window.addEventListener('pointerdown', dismissOutside);
+    window.addEventListener('keydown', dismissEscape);
+    return () => {
+      window.removeEventListener('pointerdown', dismissOutside);
+      window.removeEventListener('keydown', dismissEscape);
+    };
+  }, [tabMenu]);
+
+  const createBlankDatabase = async () => {
     try {
       const created = await window.openAccess.createDatabase();
       if (!created) return;
@@ -264,7 +457,9 @@ export default function App() {
     }
   };
 
-  const handleNewTemplate = async (template: (typeof STARTER_DATABASE_TEMPLATES)[number]) => {
+  const handleNewDb = () => afterActiveTabGuard(() => { void createBlankDatabase(); });
+
+  const createTemplateDatabase = async (template: (typeof STARTER_DATABASE_TEMPLATES)[number]) => {
     try {
       const created = await window.openAccess.createDatabase();
       if (!created) return;
@@ -283,7 +478,9 @@ export default function App() {
     }
   };
 
-  const handleOpenDb = async () => {
+  const handleNewTemplate = (template: (typeof STARTER_DATABASE_TEMPLATES)[number]) => afterActiveTabGuard(() => { void createTemplateDatabase(template); });
+
+  const openDatabaseDialog = async () => {
     try {
       const info = await window.openAccess.openDatabase();
       if (info) {
@@ -294,17 +491,23 @@ export default function App() {
     }
   };
 
+  const handleOpenDb = () => afterActiveTabGuard(() => { void openDatabaseDialog(); });
+
   const handleCloseDb = async () => {
-    await window.openAccess.closeDatabase();
-    setDbInfo(null);
-    setTabs([]);
-    setActiveTabId(null);
-    setRibbonTab('File');
-    setFilePage('Home');
-    setStatusMsg('Database closed');
+    afterActiveTabGuard(() => {
+      void (async () => {
+        await window.openAccess.closeDatabase();
+        setDbInfo(null);
+        setTabs([]);
+        setActiveTabId(null);
+        setRibbonTab('File');
+        setFilePage('Home');
+        setStatusMsg('Database closed');
+      })();
+    });
   };
 
-  const openRecentDatabase = async (filePath: string) => {
+  const openRecentDatabaseNow = async (filePath: string) => {
     try {
       const info = await window.openAccess.openDatabase(filePath);
       if (!info) return;
@@ -313,6 +516,8 @@ export default function App() {
       setStatusMsg(`Could not open recent database: ${e.message}. The recent-file shortcut has been kept so you can retry.`);
     }
   };
+
+  const openRecentDatabase = (filePath: string) => afterActiveTabGuard(() => { void openRecentDatabaseNow(filePath); });
 
   const handleNewTable = (openInDesign = false) => {
     if (!dbInfo) return;
@@ -367,6 +572,7 @@ export default function App() {
     { label: 'Create Table in Design View', keywords: 'new table designer fields', disabled: !dbInfo, run: () => handleNewTable(true) },
     { label: 'Create Query', keywords: 'query design sql', disabled: !dbInfo, run: () => handleNewObject('query', 'Query', { sql: 'SELECT 1 AS Result;' }) },
     { label: 'Create Form', keywords: 'form design', disabled: !dbInfo || !dbInfo.tables.length, run: () => handleNewObject('form', 'Form', { tableName: dbInfo?.tables[0] || '', controls: [] }) },
+    { label: 'Database Documenter', keywords: 'database dictionary schema documentation relationships fields', disabled: !dbInfo, run: () => setDatabaseDocumenterOpen(true) },
     { label: 'Create Report', keywords: 'report design print', disabled: !dbInfo || !dbInfo.tables.length, run: () => handleNewObject('report', 'Report', { tableName: dbInfo?.tables[0] || '', title: 'Report' }) },
     { label: 'Switch to Datasheet View', keywords: 'table datasheet view', disabled: !activeTab || activeTab.type !== 'table-design', run: () => { if (activeTab) openTab({ id: `data:${activeTab.name}`, title: activeTab.name, type: 'table-datasheet', name: activeTab.name }); } },
     { label: 'Switch to Design View', keywords: 'table design view', disabled: !activeTab || activeTab.type !== 'table-datasheet', run: () => { if (activeTab) openTab({ id: `design:${activeTab.name}`, title: `${activeTab.name} (Design)`, type: 'table-design', name: activeTab.name }); } },
@@ -399,13 +605,26 @@ export default function App() {
           ) : (
             <button className="btn-sec" disabled={!dbInfo} onClick={() => { setAdminLoginMode(false); setLoginModal(true); }}><LogIn size={13} style={{ marginRight: 4, verticalAlign: 'middle' }} />Sign In</button>
           )}
+          {theme === 'vip-aurora' && <button className="vip-behind-scenes-trigger" onClick={() => setVipBehindScenesOpen(true)}><Sparkles size={14} /> Behind the Studio</button>}
           <label className="theme-picker" title="Choose the application appearance">
-            <Plane size={14} aria-hidden="true" />
+            {theme === 'six-seven' ? <span aria-hidden="true" style={{ fontWeight: 800, letterSpacing: '-.08em' }}>6·7</span> : theme === 'vip-aurora' ? <Star size={14} aria-hidden="true" /> : theme === 'studio' ? <Database size={14} aria-hidden="true" /> : <Plane size={14} aria-hidden="true" />}
             <span>Appearance</span>
-            <select aria-label="Application appearance" value={theme} onChange={(event) => setTheme(event.target.value as AppTheme)}>
+            <select aria-label="Application appearance" value={theme} onChange={(event) => {
+              const next = event.target.value as AppTheme;
+              if (next === 'vip-aurora' && !vipThemeUnlocked) {
+                setVipThemePassphrase('');
+                setVipThemeError('');
+                setVipThemeDialogOpen(true);
+                return;
+              }
+              setTheme(next);
+            }}>
               <option value="aviation">Aviation Dark</option>
               <option value="light">Classic Light</option>
               <option value="dark">Classic Dark</option>
+              <option value="six-seven">6–7 Meme</option>
+              <option value="studio">OpenAccess Studio — Flight Deck</option>
+              <option value="vip-aurora">✦ VIP Aurora {vipThemeUnlocked ? '' : '(locked)'}</option>
             </select>
           </label>
         </div>
@@ -413,7 +632,7 @@ export default function App() {
 
       <div className={`ribbon-tabs ${ribbonTab === 'File' ? 'ribbon-tabs-hidden' : ''}`}>
         {visibleRibbonTabs.map((t) => (
-          <button key={t} className={`ribbon-tab ${ribbonTab === t ? 'active' : ''}`} onClick={() => { if (t === 'File') setFilePage('Home'); setRibbonTab(t); }}>
+          <button key={t} className={`ribbon-tab ${ribbonTab === t ? 'active' : ''}`} onClick={() => { const navigate = () => { if (t === 'File') setFilePage('Home'); setRibbonTab(t); }; if (t === 'File') afterActiveTabGuard(navigate); else navigate(); }}>
             {t}
           </button>
         ))}
@@ -456,6 +675,7 @@ export default function App() {
               const b = await window.openAccess.backupDatabase();
               if (b) setStatusMsg(`Backed up to ${b.backupPath}`);
             }}><Save size={16} />Backup</button>
+            <button className="ribbon-btn" disabled={!dbInfo} onClick={() => setShareDialogOpen(true)} title="Create a database copy and open an email or WhatsApp message"><Share2 size={16} />Share</button>
           </>
         )}
 
@@ -545,7 +765,7 @@ export default function App() {
             <button className="ribbon-btn" disabled={!dbInfo} onClick={async () => {
               try {
                 const res = await window.openAccess.importAccessDatabase();
-                if (res) { await refreshDb(); setStatusMsg(`Imported ${res.tables.length} tables, ${res.queries?.length || 0} queries, and ${res.inserted} records from Access${res.warnings?.length ? ` — ${res.warnings.join('; ')}` : ''}`); }
+                if (res) { await refreshDb(); setAccessImportSummary(res); setStatusMsg(`Access import finished: ${res.tables.length} tables, ${res.queries?.length || 0} queries, ${res.relationships?.length || 0} relationships, ${res.inserted} records`); }
               } catch (error: any) {
                 setStatusMsg(`Access import failed: ${error.message}`);
               }
@@ -556,11 +776,9 @@ export default function App() {
 
         {ribbonTab === 'Database Tools' && (
           <>
+            <RibbonGroup label="Documentation"><button className="ribbon-btn" disabled={!dbInfo} onClick={() => setDatabaseDocumenterOpen(true)}><FileText size={16} />Database Documenter</button></RibbonGroup>
             <RibbonGroup label="Relationships"><button className="ribbon-btn" disabled={!dbInfo} onClick={() => openTab({ id: 'relationships', title: 'Relationships', type: 'relationships', name: 'Relationships' })}><GitBranch size={16} />Relationships</button></RibbonGroup>
-            <RibbonGroup label="Tools"><button className="ribbon-btn" disabled={!dbInfo} onClick={async () => {
-              const res = await window.openAccess.compactAndRepair();
-              setStatusMsg(`Compact & Repair: ${res.detail}`);
-            }}><Database size={16} />Compact & Repair</button></RibbonGroup>
+            <RibbonGroup label="Tools"><button className="ribbon-btn" disabled={!dbInfo} onClick={() => { void runCompactAndRepair(); }}><Database size={16} />Compact & Repair</button></RibbonGroup>
             <RibbonGroup label="Security"><button className="ribbon-btn" disabled={!dbInfo} onClick={() => setUsersModal(true)}><Users size={16} />Users & Login</button></RibbonGroup>
           </>
         )}
@@ -594,6 +812,7 @@ export default function App() {
               <button className="ribbon-btn" disabled={activeTab.type === 'table-design'} onClick={() => openTab({ id: `design:${activeTab.name}`, title: `${activeTab.name} (Design)`, type: 'table-design', name: activeTab.name })}><Wrench size={16} />Design View</button>
             </RibbonGroup>
             <RibbonGroup label="Table">
+              <button className="ribbon-btn" title={`View schema and relationships for ${activeTab.name}`} onClick={() => setTablePropertiesTarget(activeTab.name)}><Database size={16} />Table Properties</button>
               <button className="ribbon-btn" onClick={async () => { await refreshDb(); setStatusMsg(`Refreshed ${activeTab.name}`); }}><RefreshCw size={16} />Refresh</button>
               <button className="ribbon-btn" onClick={() => setNameModal({ title: `Rename ${activeTab.name}`, value: activeTab.name, onConfirm: async (newName) => { await window.openAccess.renameTable(activeTab.name, newName); await refreshDb(); openTab({ id: `${activeTab.type === 'table-design' ? 'design' : 'data'}:${newName}`, title: activeTab.type === 'table-design' ? `${newName} (Design)` : newName, type: activeTab.type, name: newName }); setStatusMsg(`Renamed table to ${newName}`); } })}><FileCode2 size={16} />Rename</button>
               <button className="ribbon-btn" onClick={() => setConfirmModal({ message: `Delete table “${activeTab.name}” and all of its records?`, onConfirm: async () => { await window.openAccess.dropTable(activeTab.name); closeTab(activeTab.id); await refreshDb(); setStatusMsg(`Deleted table ${activeTab.name}`); } })}><Trash2 size={16} />Delete Table</button>
@@ -672,7 +891,7 @@ export default function App() {
                   <section className="file-page-card"><p className="eyebrow">OPEN</p><h1>Open a database</h1><p>Open an OpenAccess database or work directly with a Microsoft Access <code>.accdb</code> or <code>.mdb</code> file.</p><button className="btn-accent" onClick={handleOpenDb}><FolderOpen size={16} /> Browse for a database</button></section>
             )}
             {filePage === 'Info' && (
-              <section className="file-page-card"><p className="eyebrow">DATABASE INFORMATION</p><h1>{dbInfo?.name || 'No database open'}</h1>{dbInfo ? <><dl className="database-info-list"><dt>Location</dt><dd>{dbInfo.path}</dd><dt>Tables</dt><dd>{dbInfo.tables.length}</dd><dt>Saved objects</dt><dd>{dbInfo.objects.length}</dd><dt>File size</dt><dd>{(dbInfo.sizeBytes / 1024).toFixed(1)} KB</dd></dl><div style={{ display: 'flex', gap: 8 }}><button className="btn-sec" onClick={async () => { const result = await window.openAccess.backupDatabase(); if (result) setStatusMsg(`Backed up to ${result.backupPath}`); }}>Back Up Database</button><button className="btn-sec" onClick={async () => { const result = await window.openAccess.compactAndRepair(); setStatusMsg(result.detail); }}>Compact &amp; Repair</button></div></> : <p>Open a database to see its file and object details here.</p>}</section>
+              <section className="file-page-card"><p className="eyebrow">DATABASE INFORMATION</p><h1>{dbInfo?.name || 'No database open'}</h1>{dbInfo ? <><dl className="database-info-list"><dt>Location</dt><dd>{dbInfo.path}</dd><dt>Tables</dt><dd>{dbInfo.tables.length}</dd><dt>Saved objects</dt><dd>{dbInfo.objects.length}</dd><dt>File size</dt><dd>{(dbInfo.sizeBytes / 1024).toFixed(1)} KB</dd></dl><div style={{ display: 'flex', gap: 8 }}><button className="btn-sec" onClick={async () => { const result = await window.openAccess.backupDatabase(); if (result) setStatusMsg(`Backed up to ${result.backupPath}`); }}>Back Up Database</button><button className="btn-sec" onClick={() => { void runCompactAndRepair(); }}>Compact &amp; Repair</button></div></> : <p>Open a database to see its file and object details here.</p>}</section>
             )}
           </main>
         </div>
@@ -680,7 +899,14 @@ export default function App() {
       <div className="workspace">
         <aside className={`nav-pane ${navCollapsed ? 'nav-pane-collapsed' : ''}`}>
           <div className="nav-header">
-            {!navCollapsed && <span>All Access Objects</span>}
+            {!navCollapsed && <select className="nav-object-filter" aria-label="Filter navigation objects" value={navObjectFilter} onChange={(event) => setNavObjectFilter(event.target.value as typeof navObjectFilter)}>
+              <option value="all">All Access Objects</option>
+              <option value="tables">Tables</option>
+              <option value="query">Queries</option>
+              <option value="form">Forms</option>
+              <option value="report">Reports</option>
+              <option value="automation">Macros &amp; Modules</option>
+            </select>}
             <button className="nav-collapse-button" aria-label={navCollapsed ? 'Expand Navigation Pane' : 'Collapse Navigation Pane'} title={`${navCollapsed ? 'Expand' : 'Collapse'} Navigation Pane (F11)`} onClick={() => setNavCollapsed((collapsed) => !collapsed)}>{navCollapsed ? <ChevronRight size={15} /> : <ChevronLeft size={15} />}</button>
           </div>
           {!navCollapsed && <div className="nav-search">
@@ -692,7 +918,7 @@ export default function App() {
               <p style={{ padding: 10, color: 'var(--muted)' }}>No database open.</p>
             ) : (
               <>
-                <NavGroup title="Tables" collapsed={!!collapsed.tables} onToggle={() => setCollapsed((c) => ({ ...c, tables: !c.tables }))}>
+                {(navObjectFilter === 'all' || navObjectFilter === 'tables') && <NavGroup title="Tables" collapsed={!!collapsed.tables} onToggle={() => setCollapsed((c) => ({ ...c, tables: !c.tables }))}>
                   {dbInfo.tables.filter((t) => t.toLowerCase().includes(navSearch.toLowerCase())).map((t) => (
                     <div key={t} className="nav-item" onDoubleClick={() => openTab({ id: `data:${t}`, title: t, type: 'table-datasheet', name: t })}>
                       <span>{t}</span>
@@ -708,8 +934,10 @@ export default function App() {
                       </span>
                     </div>
                   ))}
-                </NavGroup>
+                </NavGroup>}
                 {(['query', 'form', 'report', 'macro', 'module'] as ObjectKind[]).map((kind) => {
+                  const matchesFilter = navObjectFilter === 'all' || navObjectFilter === kind || (navObjectFilter === 'automation' && (kind === 'macro' || kind === 'module'));
+                  if (!matchesFilter) return null;
                   const items = dbInfo.objects.filter((o) => o.kind === kind && o.name.toLowerCase().includes(navSearch.toLowerCase()));
                   const label = kind === 'query' ? 'Queries' : `${kind.charAt(0).toUpperCase()}${kind.slice(1)}s`;
                   return (
@@ -719,12 +947,12 @@ export default function App() {
                           <span>{o.name}</span>
                           <span className="nav-item-actions">
                           <button className="nav-open-button" title={`Open ${o.name}`} onClick={() => openTab({ id: `${kind}:${o.name}`, title: o.name, type: kind, name: o.name })}><FolderOpen size={13} /><span>Open</span></button>
-                          <button className="btn-sec" title={`Delete ${kind} ${o.name}`} aria-label={`Delete ${kind} ${o.name}`} style={{ padding: '1px 5px', fontSize: 11 }} onClick={() => {
+                          <button className="btn-sec" disabled={Boolean(o.definition?.nativeAccess)} aria-label={`Delete ${kind} ${o.name}`} style={{ padding: '1px 5px', fontSize: 11 }} onClick={() => {
                             setConfirmModal({
                               message: `Delete ${kind} "${o.name}"?`,
-                              onConfirm: async () => { await window.openAccess.deleteObject(kind, o.name); closeTab(`${kind}:${o.name}`); await refreshDb(); }
+                            onConfirm: async () => { await window.openAccess.deleteObject(kind, o.name); closeTab(`${kind}:${o.name}`); await refreshDb(); }
                             });
-                          }}>×</button>
+                          }} title={o.definition?.nativeAccess ? 'Native Access QueryDefs are read only in OpenAccess Studio' : `Delete ${kind} ${o.name}`}>×</button>
                           </span>
                         </div>
                       ))}
@@ -741,11 +969,36 @@ export default function App() {
           {tabs.length > 0 && (
             <div className="doc-tabs">
               {tabs.map((t) => (
-                <div key={t.id} className={`doc-tab ${t.id === activeTabId ? 'active' : ''}`} onClick={() => setActiveTabId(t.id)}>
+                <div key={t.id} className={`doc-tab ${t.id === activeTabId ? 'active' : ''}`} onClick={() => openTab(t)} onContextMenu={(event) => {
+                  event.preventDefault();
+                  const x = Math.max(8, Math.min(event.clientX, window.innerWidth - 204));
+                  const y = Math.max(8, Math.min(event.clientY, window.innerHeight - 128));
+                  setTabMenu({ x, y, tabId: t.id });
+                }}>
                   <span>{t.title}</span>
-                  <button style={{ border: 'none', background: 'transparent', color: 'inherit' }} onClick={(e) => { e.stopPropagation(); closeTab(t.id); }}>×</button>
+                  <button aria-label={`Close ${t.title}`} title={`Close ${t.title}`} style={{ border: 'none', background: 'transparent', color: 'inherit' }} onClick={(e) => { e.stopPropagation(); closeTab(t.id); }}>×</button>
                 </div>
               ))}
+            </div>
+          )}
+
+          {tabMenu && tabs.some((tab) => tab.id === tabMenu.tabId) && (
+            <div ref={tabMenuRef} className="tab-context-menu" role="menu" aria-label="Document tab actions" style={{ left: tabMenu.x, top: tabMenu.y }}>
+              <button role="menuitem" onClick={() => { const id = tabMenu.tabId; setTabMenu(null); closeTab(id); }}>Close</button>
+              <button role="menuitem" disabled={tabs.length < 2} onClick={() => {
+                const keepId = tabMenu.tabId;
+                const toClose = [
+                  ...tabs.filter((tab) => tab.id !== keepId && tab.id !== activeTabId).map((tab) => tab.id),
+                  ...tabs.filter((tab) => tab.id === activeTabId && tab.id !== keepId).map((tab) => tab.id),
+                ];
+                setTabMenu(null);
+                closeTabSequence(toClose);
+              }}>Close Others</button>
+              <button role="menuitem" onClick={() => {
+                const toClose = [...tabs.filter((tab) => tab.id !== activeTabId).map((tab) => tab.id), ...tabs.filter((tab) => tab.id === activeTabId).map((tab) => tab.id)];
+                setTabMenu(null);
+                closeTabSequence(toClose);
+              }}>Close All</button>
             </div>
           )}
 
@@ -863,9 +1116,9 @@ export default function App() {
             ) : activeTab.type === 'query' ? (
               <AccessQueryDesigner name={activeTab.name} dbInfo={dbInfo} onSaved={refreshDb} setStatus={setStatusMsg} />
             ) : activeTab.type === 'form' ? (
-              <FormView name={activeTab.name} dbInfo={dbInfo} onSaved={refreshDb} setStatus={setStatusMsg} />
+              <FormView key={activeTab.id} tabId={activeTab.id} name={activeTab.name} dbInfo={dbInfo} onSaved={refreshDb} setStatus={setStatusMsg} registerNavigationGuard={registerTabNavigationGuard} />
             ) : activeTab.type === 'report' ? (
-                <ReportView name={activeTab.name} dbInfo={dbInfo} onSaved={refreshDb} setStatus={setStatusMsg} />
+                <ReportView key={activeTab.id} name={activeTab.name} dbInfo={dbInfo} onSaved={refreshDb} setStatus={setStatusMsg} />
             ) : activeTab.type === 'macro' ? (
               <MacroView name={activeTab.name} dbInfo={dbInfo} onSaved={refreshDb} onOpenTab={openTab} setStatus={setStatusMsg} />
             ) : activeTab.type === 'module' ? (
@@ -926,6 +1179,63 @@ export default function App() {
           </div>
         </div>
       )}
+      {vipThemeDialogOpen && (
+        <div role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setVipThemeDialogOpen(false); }} style={{ position: 'fixed', inset: 0, background: 'rgba(8, 7, 14, 0.68)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1200, padding: 20 }}>
+          <form role="dialog" aria-modal="true" aria-labelledby="vip-theme-title" onSubmit={unlockVipTheme} style={{ width: 'min(420px, 100%)', background: 'var(--surface)', color: 'var(--text)', border: '1px solid var(--border)', borderRadius: 16, padding: 24, boxShadow: '0 24px 70px rgba(0,0,0,.4)' }}>
+            <p className="eyebrow" style={{ color: '#a66ad0' }}>MEMBERS EDITION</p>
+            <h2 id="vip-theme-title" style={{ margin: '4px 0 8px' }}>Unlock Aurora</h2>
+            <p style={{ color: 'var(--muted)', lineHeight: 1.55 }}>Enter the members-only PIN to open the VIP Aurora appearance. This unlock changes the look only; it does not grant account, database, or member permissions.</p>
+            <label htmlFor="vip-theme-passphrase" style={{ display: 'block', margin: '16px 0 6px' }}>Member PIN</label>
+            <input id="vip-theme-passphrase" type="password" inputMode="numeric" pattern="[0-9]{8}" maxLength={8} autoComplete="off" autoFocus required value={vipThemePassphrase} onChange={(event) => setVipThemePassphrase(event.target.value.replace(/\D/g, '').slice(0, 8))} placeholder="8-digit PIN" style={{ width: '100%', padding: 10, marginBottom: 10, letterSpacing: '.25em' }} />
+            {vipThemeError && <p role="alert" style={{ color: '#d94f69', margin: '0 0 10px' }}>{vipThemeError}</p>}
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}><button type="button" className="btn-sec" onClick={() => setVipThemeDialogOpen(false)}>Cancel</button><button type="submit" className="btn-accent">Unlock theme</button></div>
+          </form>
+        </div>
+      )}
+
+      {vipBehindScenesOpen && theme === 'vip-aurora' && (
+        <div role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setVipBehindScenesOpen(false); }} className="vip-behind-scenes-backdrop">
+          <section role="dialog" aria-modal="true" aria-labelledby="vip-behind-scenes-title" className="vip-behind-scenes-dialog">
+            <div className="vip-behind-scenes-heading"><div><p className="eyebrow">AURORA MEMBER ACCESS</p><h2 id="vip-behind-scenes-title">Behind the Studio</h2><p>A peek at how OpenAccess Studio is put together.</p></div><button className="btn-sec" onClick={() => setVipBehindScenesOpen(false)}>Close</button></div>
+            <div className="vip-behind-scenes-grid">
+              <article><span>01 / THE IDEA</span><h3>A workspace built around data</h3><p>OpenAccess Studio is an independent desktop database project inspired by familiar table, query, form, and report workflows. Its aviation identity represents bringing clear instruments and order to complex data.</p></article>
+              <article><span>02 / THE ENGINE</span><h3>Two database paths</h3><p>SQLite powers native <code>.oadb</code> files. The Java adapter uses UCanAccess and Jackcess to work with supported <code>.accdb</code> and <code>.mdb</code> structures; Windows Access automation helps with import when ACE is unavailable.</p></article>
+              <article><span>03 / THE INTERFACE</span><h3>Built for desktop workflows</h3><p>React renders the workspace inside Electron. The ribbon, navigation pane, document tabs, datasheet, designers, and status area are built as OpenAccess Studio components.</p></article>
+              <article><span>04 / THE HONEST STATUS</span><h3>Compatibility is still growing</h3><p>Table data, supported schema, relationships, and saved query SQL can move between formats. Native Access forms, reports, macros, and VBA are not fully compatible, so this project does not claim complete Access parity yet.</p></article>
+            </div>
+            <footer>Independent implementation · No Microsoft source code or Access branding is included.</footer>
+          </section>
+        </div>
+      )}
+
+      {accessImportSummary && (
+        <div role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setAccessImportSummary(null); }} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1100, padding: 20 }}>
+          <section role="dialog" aria-modal="true" aria-labelledby="access-import-title" style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 12, padding: 22, width: 'min(620px, 100%)', maxHeight: '80vh', overflow: 'auto', boxShadow: '0 16px 48px rgba(0,0,0,0.35)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}><div><p className="eyebrow">IMPORT REPORT</p><h2 id="access-import-title" style={{ margin: '4px 0 0' }}>Access import complete</h2></div><button className="btn-sec" onClick={() => setAccessImportSummary(null)}>Close</button></div>
+            <p>Imported {accessImportSummary.tables?.length || 0} tables, {accessImportSummary.queries?.length || 0} queries and {accessImportSummary.relationships?.length || 0} relationships ({accessImportSummary.inserted || 0} records). Skipped {accessImportSummary.skippedTables?.length || 0} tables, {accessImportSummary.skippedQueries?.length || 0} queries and {accessImportSummary.skippedRelationships?.length || 0} relationships.</p>
+            {!!accessImportSummary.tables?.length && <details open><summary>Imported tables</summary><ul>{accessImportSummary.tables.map((table: any) => <li key={typeof table === 'string' ? table : table.tableName}>{typeof table === 'string' ? table : `${table.sourceName} → ${table.tableName} (${table.rows} rows)`}</li>)}</ul></details>}
+            {!!accessImportSummary.queries?.length && <details><summary>Imported queries</summary><ul>{accessImportSummary.queries.map((query: any) => <li key={query.name}>{query.sourceName} → {query.name}</li>)}</ul></details>}
+            {!!accessImportSummary.skippedQueries?.length && <details open><summary>Skipped queries ({accessImportSummary.skippedQueries.length})</summary><ul>{accessImportSummary.skippedQueries.map((query: any, index: number) => <li key={`${query.sourceName || 'query'}-${index}`}>{query.sourceName || 'Unnamed query'}: {query.reason}</li>)}</ul></details>}
+            {!!accessImportSummary.skippedTables?.length && <details open><summary>Skipped tables ({accessImportSummary.skippedTables.length})</summary><ul>{accessImportSummary.skippedTables.map((table: any, index: number) => <li key={`${table.sourceName || 'table'}-${index}`}>{table.sourceName || 'Unnamed table'}: {table.reason}</li>)}</ul></details>}
+            {!!accessImportSummary.relationships?.length && <details open><summary>Imported relationships</summary><ul>{accessImportSummary.relationships.map((relation: any, index: number) => <li key={`${relation.sourceName || 'relationship'}-${index}`}>{relation.sourceName || `${relation.fromTable}.${relation.fromField} → ${relation.toTable}.${relation.toField}`} — {relation.native ? 'native, enforced in .accdb' : 'OpenAccess relationship metadata'}{relation.cascadeUpdates || relation.cascadeDeletes ? ` (cascade actions: ${relation.cascadeUpdates ? 'update ' : ''}${relation.cascadeDeletes ? 'delete' : ''})` : ''}</li>)}</ul></details>}
+            {!!accessImportSummary.skippedRelationships?.length && <details open><summary>Skipped relationships ({accessImportSummary.skippedRelationships.length})</summary><ul>{accessImportSummary.skippedRelationships.map((relation: any, index: number) => <li key={`${relation.sourceName || 'skipped'}-${index}`}>{relation.sourceName || 'Unnamed relationship'}: {relation.reason}</li>)}</ul></details>}
+            {!!accessImportSummary.warnings?.length && <details open><summary>Warnings</summary><ul>{accessImportSummary.warnings.map((warning: string, index: number) => <li key={index}>{warning}</li>)}</ul></details>}
+          </section>
+        </div>
+      )}
+      {shareDialogOpen && (
+        <div role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setShareDialogOpen(false); }} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1100, padding: 20 }}>
+          <section role="dialog" aria-modal="true" aria-labelledby="share-database-title" style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 12, padding: 22, width: 'min(440px, 100%)', boxShadow: '0 16px 48px rgba(0,0,0,0.35)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}><div><p className="eyebrow">SEND A DATABASE COPY</p><h2 id="share-database-title" style={{ margin: '4px 0 0' }}>Share this database</h2></div><button className="btn-sec" onClick={() => setShareDialogOpen(false)}>Close</button></div>
+            <p>A separate .accdb or .oadb copy will be saved first. Your email or WhatsApp app will open with a message; attach the saved file before sending.</p>
+            <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
+              <button className="btn-sec" onClick={() => setShareDialogOpen(false)}>Cancel</button>
+              <button className="btn-sec" onClick={async () => { try { const result = await window.openAccess.shareDatabase('email'); if (result) setStatusMsg(`Share copy saved to ${result.backupPath}. Attach ${result.fileName} to the email.`); setShareDialogOpen(false); } catch (error: any) { setStatusMsg(`Could not prepare email share: ${error.message}`); } }}><Mail size={15} /> Email</button>
+              <button className="btn-accent" onClick={async () => { try { const result = await window.openAccess.shareDatabase('whatsapp'); if (result) setStatusMsg(`Share copy saved to ${result.backupPath}. Attach ${result.fileName} in WhatsApp.`); setShareDialogOpen(false); } catch (error: any) { setStatusMsg(`Could not prepare WhatsApp share: ${error.message}`); } }}><Share2 size={15} /> WhatsApp</button>
+            </div>
+          </section>
+        </div>
+      )}
       {usersModal && (
         <UsersModal onClose={() => setUsersModal(false)} setStatus={setStatusMsg} />
       )}
@@ -967,6 +1277,126 @@ export default function App() {
           }}
         />
       )}
+      {tablePropertiesTarget && dbInfo && (
+        <TablePropertiesDialog
+          tableName={tablePropertiesTarget}
+          database={dbInfo}
+          onClose={() => setTablePropertiesTarget(null)}
+          onOpenDesign={() => {
+            const tableName = tablePropertiesTarget;
+            setTablePropertiesTarget(null);
+            openTab({ id: `design:${tableName}`, title: `${tableName} (Design)`, type: 'table-design', name: tableName });
+          }}
+          onOpenRelationships={() => {
+            setTablePropertiesTarget(null);
+            openTab({ id: 'relationships', title: 'Relationships', type: 'relationships', name: 'Relationships' });
+          }}
+        />
+      )}
+      {databaseDocumenterOpen && dbInfo && <DatabaseDocumenterDialog database={dbInfo} onClose={() => setDatabaseDocumenterOpen(false)} onExported={(path) => { setStatusMsg(`Database documentation saved to ${path}`); setDatabaseDocumenterOpen(false); }} />}
+    </div>
+  );
+}
+
+function TablePropertiesDialog({ tableName, database, onClose, onOpenDesign, onOpenRelationships }: {
+  tableName: string;
+  database: DbInfo;
+  onClose: () => void;
+  onOpenDesign: () => void;
+  onOpenRelationships: () => void;
+}) {
+  const [schema, setSchema] = useState<FieldDef[]>([]);
+  const [rowCount, setRowCount] = useState<number | null>(null);
+  const [relationships, setRelationships] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const dialogRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    dialogRef.current?.focus();
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onClose();
+      }
+      if (event.key === 'Tab' && dialogRef.current) {
+        const controls = [...dialogRef.current.querySelectorAll<HTMLElement>('button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])')];
+        if (!controls.length) return;
+        const first = controls[0];
+        const last = controls[controls.length - 1];
+        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [onClose]);
+
+  useEffect(() => {
+    let current = true;
+    setLoading(true);
+    setError('');
+    Promise.all([
+      window.openAccess.getTableSchema(tableName),
+      window.openAccess.getDatasheetPage(tableName, 1, 0),
+      window.openAccess.listRelationships(),
+    ]).then(([fields, page, links]) => {
+      if (!current) return;
+      setSchema(fields);
+      setRowCount(page.total);
+      setRelationships(links.filter((link) => link.from_table === tableName || link.to_table === tableName));
+    }).catch((reason: any) => {
+      if (current) setError(reason?.message || 'Could not read this table’s properties.');
+    }).finally(() => {
+      if (current) setLoading(false);
+    });
+    return () => { current = false; };
+  }, [tableName]);
+
+  const primaryKeys = schema.filter((field) => field.isPrimary).map((field) => field.name);
+
+  return (
+    <div className="table-properties-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+      <section ref={dialogRef} className="table-properties-dialog" role="dialog" aria-modal="true" aria-labelledby="table-properties-title" tabIndex={-1}>
+        <header className="table-properties-heading">
+          <div><p className="eyebrow">TABLE PROPERTIES</p><h2 id="table-properties-title">{tableName}</h2><span>{database.name}</span></div>
+          <button className="btn-sec" type="button" onClick={onClose}>Close</button>
+        </header>
+        {loading ? <div className="table-properties-loading" role="status">Reading table schema…</div> : error ? <div className="datasheet-error" role="alert">{error}</div> : (
+          <>
+            <dl className="table-properties-summary">
+              <div><dt>Records</dt><dd>{rowCount?.toLocaleString() ?? '—'}</dd></div>
+              <div><dt>Fields</dt><dd>{schema.length.toLocaleString()}</dd></div>
+              <div><dt>Primary key</dt><dd>{primaryKeys.length ? primaryKeys.join(', ') : 'None defined'}</dd></div>
+              <div><dt>Relationships</dt><dd>{relationships.length.toLocaleString()}</dd></div>
+            </dl>
+            <div className="table-properties-path"><strong>Database file</strong><span title={database.path}>{database.path}</span></div>
+            <div className="table-properties-field-scroll">
+              <table className="table-properties-fields">
+                <thead><tr><th>Field</th><th>Data type</th><th>Size</th><th>Required</th><th>Default</th><th>Validation</th></tr></thead>
+                <tbody>{schema.map((field) => <tr key={field.name}>
+                  <th scope="row">{field.isPrimary && <span className="table-properties-primary-badge">PK</span>}{field.name}{field.description ? <small>{field.description}</small> : null}</th>
+                  <td>{field.accessType || field.sqlType || 'Unknown'}</td>
+                  <td>{field.fieldSize ?? '—'}</td>
+                  <td>{field.required ? 'Yes' : 'No'}</td>
+                  <td>{field.defaultValue || '—'}</td>
+                  <td>{field.validationRule || '—'}</td>
+                </tr>)}</tbody>
+              </table>
+            </div>
+            <section className="table-properties-links" aria-labelledby="table-properties-links-title">
+              <div><h3 id="table-properties-links-title">Relationships</h3><button className="text-action" type="button" onClick={onOpenRelationships}>Open relationship designer →</button></div>
+              {relationships.length ? <ul>{relationships.map((link, index) => <li key={`${link.id ?? link.from_table}-${index}`}>
+                {link.from_table}.{link.from_field} <span aria-hidden="true">→</span> {link.to_table}.{link.to_field}{link.enforce_ri ? <small>Referential integrity enforced</small> : <small>Referential integrity not enforced</small>}
+              </li>)}</ul> : <p>This table has no saved relationships.</p>}
+            </section>
+          </>
+        )}
+        <footer className="table-properties-actions">
+          <span>Read-only summary · edit field properties in Design View</span>
+          <button className="btn-accent" type="button" onClick={onOpenDesign}>Open Design View</button>
+        </footer>
+      </section>
     </div>
   );
 }
@@ -1216,71 +1646,181 @@ function RibbonGroup({ label, children }: { label: string; children: React.React
   );
 }
 
-const FormView = React.memo(function FormView({ name, dbInfo, onSaved, setStatus }: { name: string; dbInfo: DbInfo; onSaved: () => Promise<void>; setStatus: (s: string) => void }) {
+const FormView = React.memo(function FormView({ tabId, name, dbInfo, onSaved, setStatus, registerNavigationGuard }: { tabId: string; name: string; dbInfo: DbInfo; onSaved: () => Promise<void>; setStatus: (s: string) => void; registerNavigationGuard: (id: string, guard: (action: () => void) => void) => () => void }) {
+  const pageSize = 200;
   const obj = dbInfo.objects.find((o) => o.kind === 'form' && o.name === name);
   const [tableName, setTableName] = useState<string>(obj?.definition?.tableName || dbInfo.tables[0] || '');
-  const [mode, setMode] = useState<'design' | 'view' | 'split'>('view');
+  const [mode, setMode] = useState<'design' | 'view' | 'split'>(obj?.definition?.controls?.length ? 'view' : 'design');
   const [splitOrientation, setSplitOrientation] = useState<'stacked' | 'side'>('stacked');
   const [rows, setRows] = useState<any[]>([]);
+  const [totalRecords, setTotalRecords] = useState(0);
+  const [pageOffset, setPageOffset] = useState(0);
+  const [recordsLoading, setRecordsLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [schema, setSchema] = useState<FieldDef[]>([]);
-  const [controls, setControls] = useState<{ field: string; label: string; type: 'text' | 'number' | 'date' | 'checkbox' | 'textarea' }[]>(obj?.definition?.controls || []);
+  const [schemaLoaded, setSchemaLoaded] = useState(false);
+  const [controls, setControls] = useState<FormControlDefinition[]>(obj?.definition?.controls || []);
   const [idx, setIdx] = useState(0);
   const [draft, setDraft] = useState<Record<string, any>>({});
   const [error, setError] = useState<string | null>(null);
-  const isNewRecord = idx >= rows.length;
-  const current = isNewRecord ? null : rows[idx] || null;
+  const [discardAction, setDiscardAction] = useState<(() => void) | null>(null);
+  const discardDialogRef = useRef<HTMLElement | null>(null);
+  const loadRequest = useRef(0);
+  const isNewRecord = idx >= totalRecords;
+  const current = isNewRecord ? null : rows[idx - pageOffset] || null;
+  const missingControls = schemaLoaded ? controls.filter((control) => control.field && !schema.some((field) => field.name.toLocaleLowerCase('en-US') === control.field.toLocaleLowerCase('en-US'))) : [];
+  const formControlItems: FormControlItem[] = [];
+  controls.forEach((control, index) => {
+    if (!control.field) {
+      if (control.type === 'label' || control.type === 'button') formControlItems.push({ kind: 'unbound', control, index });
+      return;
+    }
+    const field = schema.find((candidate) => candidate.name.toLocaleLowerCase('en-US') === control.field.toLocaleLowerCase('en-US'));
+    if (field) formControlItems.push({ kind: 'bound', control, index, field });
+  });
+  const isDirty = isNewRecord
+    ? schema.some((field) => Object.prototype.hasOwnProperty.call(draft, field.name) && (field.accessType !== 'Yes/No' ? String(draft[field.name] ?? '') !== '' : accessYesNoValue(draft[field.name])))
+    : current ? schema.some((field) => !sameFormValue(field, draft[field.name], current[field.name])) : false;
 
-  const loadRecords = async () => {
+  const navigateTo = (recordIndex: number) => {
+    if (recordIndex === idx) return;
+    if (isDirty) setDiscardAction(() => () => setIdx(recordIndex));
+    else setIdx(recordIndex);
+  };
+
+  const requestDiscard = (action: () => void) => {
+    if (isDirty) setDiscardAction(() => action);
+    else action();
+  };
+
+  useEffect(() => registerNavigationGuard(tabId, (action) => requestDiscard(action)), [tabId, registerNavigationGuard, isDirty]);
+
+  useEffect(() => {
+    if (!discardAction) return;
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const dialog = discardDialogRef.current;
+    const buttons = dialog ? Array.from(dialog.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')) : [];
+    buttons[0]?.focus();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setDiscardAction(null);
+      } else if (event.key === 'Tab' && buttons.length) {
+        const first = buttons[0];
+        const last = buttons[buttons.length - 1];
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      if (previousFocus?.isConnected) previousFocus.focus();
+    };
+  }, [discardAction]);
+
+  const loadRecords = async (recordIndex = idx) => {
     if (!tableName) return;
-    const [fields, records] = await Promise.all([
-      window.openAccess.getTableSchema(tableName),
-      window.openAccess.getRows(tableName)
-    ]);
-    setSchema(fields);
-    setRows(records);
-    setIdx((i) => Math.min(i, records.length));
-    setControls((previous) => {
-      const available = new Set(fields.map((field) => field.name));
-      const retained = previous.filter((control) => available.has(control.field));
-      const existing = new Set(retained.map((control) => control.field));
-      const inferred = fields.filter((field) => !existing.has(field.name)).map((field) => ({
-        field: field.name,
-        label: field.name,
-        type: (field.accessType === 'Yes/No' ? 'checkbox' : field.accessType === 'Long Text' ? 'textarea' : field.accessType === 'Number' || field.accessType === 'Currency' || field.accessType === 'Large Number' ? 'number' : field.accessType === 'Date/Time' ? 'date' : 'text') as 'text' | 'number' | 'date' | 'checkbox' | 'textarea'
-      }));
-      return [...retained, ...inferred];
-    });
+    const request = ++loadRequest.current;
+    const offset = Math.floor(Math.max(0, recordIndex) / pageSize) * pageSize;
+    setRecordsLoading(true);
+    setError(null);
+    try {
+      const [fields, result] = await Promise.all([
+        window.openAccess.getTableSchema(tableName),
+        window.openAccess.getDatasheetPage(tableName, pageSize, offset)
+      ]);
+      if (request !== loadRequest.current) return;
+      setSchema(fields);
+      setSchemaLoaded(true);
+      setRows(result.rows);
+      setPageOffset(result.offset);
+      setTotalRecords(result.total);
+      setIdx((previous) => Math.min(previous, Math.max(0, result.total - 1)));
+      return true;
+    } catch (reason: any) {
+      if (request === loadRequest.current) setError(reason.message || 'Could not load form records.');
+      return false;
+    } finally {
+      if (request === loadRequest.current) setRecordsLoading(false);
+    }
   };
 
   useEffect(() => {
     setIdx(0);
-    if (tableName) void loadRecords();
+    setRows([]);
+    setTotalRecords(0);
+    setPageOffset(0);
+    setSchemaLoaded(false);
+    if (tableName) void loadRecords(0);
   }, [tableName]);
 
   useEffect(() => {
-    setDraft(current ? { ...current } : {});
-  }, [idx, rows]);
+    if (tableName && !recordsLoading && idx < totalRecords && (idx < pageOffset || idx >= pageOffset + rows.length)) void loadRecords(idx);
+  }, [idx, pageOffset, totalRecords, rows.length, tableName, recordsLoading]);
+
+  useEffect(() => {
+    if (current) setDraft({ ...current });
+    else if (isNewRecord) setDraft({});
+  }, [current, isNewRecord]);
 
   const updateControl = (index: number, update: Partial<(typeof controls)[number]>) => {
     setControls((previous) => previous.map((control, i) => i === index ? { ...control, ...update } : control));
   };
 
   const saveRecord = async () => {
+    if (saving || recordsLoading) return;
     setError(null);
+    setSaving(true);
     try {
       if (isNewRecord) {
-        await window.openAccess.insertRow(tableName, draft);
-        const updated = await window.openAccess.getRows(tableName);
-        setRows(updated);
-        setIdx(Math.max(0, updated.length - 1));
-        setStatus('New record saved');
+        const record = normalizedFormRecord(draft, schema);
+        const newIndex = totalRecords;
+        const inserted = await window.openAccess.insertRow(tableName, record);
+        const primary = schema.find((field) => field.isPrimary);
+        const primaryValue = primary && Object.prototype.hasOwnProperty.call(record, primary.name) ? record[primary.name] : inserted.lastInsertRowid;
+        let insertedIndex = newIndex;
+        if (primary && primaryValue !== null && primaryValue !== undefined && primaryValue !== '') {
+          try {
+            const locatedIndex = await window.openAccess.getRecordIndex(tableName, primary.name, primaryValue);
+            if (locatedIndex !== null && Number.isFinite(locatedIndex)) insertedIndex = locatedIndex;
+          } catch { /* The saved row is still safe; fall back to the last page position. */ }
+        }
+        setIdx(insertedIndex);
+        setTotalRecords((count) => count + 1);
+        const loaded = await loadRecords(insertedIndex);
+        setStatus(loaded ? 'New record saved' : 'New record saved; refresh the form to load it');
       } else if (current) {
-        await window.openAccess.updateRow(tableName, current._rowid_, draft);
-        await loadRecords();
+        const changedFields = schema.filter((field) => !sameFormValue(field, draft[field.name], current[field.name]));
+        const record = normalizedFormRecord(draft, schema, new Set(changedFields.map((field) => field.name)));
+        const patch = Object.fromEntries(changedFields.map((field) => [field.name, record[field.name]]));
+        if (Object.keys(patch).length === 0) { setStatus('No changes to save'); return; }
+        const result = await window.openAccess.updateRow(tableName, current._rowid_, patch, current);
+        if (!result.changes) throw new Error('This record was not updated. It may have changed or been removed; refresh and try again.');
+        const loaded = await loadRecords(idx);
+        if (!loaded) { setStatus('Record saved; refresh the form to load the latest values'); return; }
         setStatus('Record saved');
-      }
+      } else setError('No record is loaded at this position. Refresh the form before saving.');
     } catch (e: any) {
       setError(e.message || 'Could not save the record');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const runFormCommand = (command: FormCommand | undefined) => {
+    switch (command || 'save') {
+      case 'save': void saveRecord(); break;
+      case 'new': navigateTo(totalRecords); break;
+      case 'first': navigateTo(0); break;
+      case 'previous': navigateTo(Math.max(0, idx - 1)); break;
+      case 'next': navigateTo(Math.min(totalRecords, idx + 1)); break;
+      case 'last': navigateTo(Math.max(0, totalRecords - 1)); break;
     }
   };
 
@@ -1289,46 +1829,48 @@ const FormView = React.memo(function FormView({ name, dbInfo, onSaved, setStatus
       <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 10 }}>
         <h3>Form: {name}</h3>
         <div style={{ display: 'flex', gap: 8 }}>
-          <label>Record Source <select value={tableName} onChange={(e) => setTableName(e.target.value)}>
+          <label>Record Source <select value={tableName} disabled={saving || recordsLoading} onChange={(e) => { const nextTable = e.currentTarget.value; if (nextTable !== tableName) requestDiscard(() => setTableName(nextTable)); }}>
             {dbInfo.tables.map((t) => <option key={t} value={t}>{t}</option>)}
           </select></label>
-          <button className="btn-sec" onClick={() => setMode((m) => (m === 'design' ? 'view' : 'design'))}>{mode === 'design' ? 'Form View' : 'Design View'}</button>
+          <button className="btn-sec" disabled={saving || recordsLoading} onClick={() => requestDiscard(() => setMode((m) => (m === 'design' ? 'view' : 'design')))}>{mode === 'design' ? 'Form View' : 'Design View'}</button>
           {mode !== 'design' && <button className={mode === 'split' ? 'btn-accent' : 'btn-sec'} disabled={!tableName} onClick={() => setMode((currentMode) => currentMode === 'split' ? 'view' : 'split')}>{mode === 'split' ? 'Single Form' : 'Split Form'}</button>}
           {mode === 'split' && <button className="btn-sec" onClick={() => setSplitOrientation((orientation) => orientation === 'stacked' ? 'side' : 'stacked')}>{splitOrientation === 'stacked' ? 'Side by side' : 'Stacked'}</button>}
           {mode === 'design' ? (
             <button className="btn-accent" onClick={async () => { await window.openAccess.saveObject('form', name, { tableName, controls }); await onSaved(); setStatus(`Saved form design ${name}`); }}>Save Design</button>
           ) : (
-            <button className="btn-accent" onClick={saveRecord}>Save Record</button>
+            <button className="btn-accent" disabled={!tableName || recordsLoading || saving || (!isNewRecord && !current)} onClick={saveRecord}>{saving ? 'Saving…' : 'Save Record'}</button>
           )}
         </div>
       </div>
       {error && <div role="alert" style={{ color: '#9b1c1c', background: '#fde8e8', padding: 8, marginBottom: 10 }}>{error}</div>}
+      {missingControls.length > 0 && <div role="status" style={{ color: 'var(--text)', background: 'var(--surface-2)', border: '1px solid var(--border)', padding: 8, marginBottom: 10 }}>{missingControls.length} saved field control(s) do not match this record source. They are preserved in the design; remove or replace them there.</div>}
       {mode === 'design' ? (
         <div className="form-designer-layout">
           <aside className="form-field-panel">
             <div className="designer-panel-heading"><h4>Field List</h4><small>{schema.length} fields</small></div>
             <p>Add fields to your layout. Drag-free controls can be reordered with the arrow buttons.</p>
             {schema.map((field) => {
-              const included = controls.some((control) => control.field === field.name);
-              return <button key={field.name} className="form-field-add" disabled={included} onClick={() => setControls((previous) => [...previous, { field: field.name, label: field.name, type: 'text' }])}><span>{included ? '✓' : '+'}</span><strong>{field.name}</strong><small>{field.accessType}</small></button>;
+              const included = controls.some((control) => Boolean(control.field) && control.field.toLocaleLowerCase('en-US') === field.name.toLocaleLowerCase('en-US'));
+              return <button key={field.name} className="form-field-add" disabled={included} onClick={() => setControls((previous) => [...previous, { field: field.name, label: field.name, type: formControlTypeForAccessType(field.accessType) }])}><span>{included ? '✓' : '+'}</span><strong>{field.name}</strong><small>{field.accessType}</small></button>;
             })}
           </aside>
           <section className="form-canvas-wrap">
-            <div className="designer-canvas-toolbar"><div><strong>Form canvas</strong><span>Bound to {tableName}</span></div><span>{controls.length} controls</span></div>
+            <div className="designer-canvas-toolbar"><div><strong>Form canvas</strong><span>Bound to {tableName}</span></div><div style={{ display: 'flex', alignItems: 'center', gap: 8 }}><span>{controls.length} controls</span><button className="btn-sec" onClick={() => setControls((previous) => [...previous, { field: '', label: 'Section heading', type: 'label' }])}>Add Label</button><button className="btn-sec" onClick={() => setControls((previous) => [...previous, { field: '', label: 'Save Record', type: 'button', action: 'save' }])}>Add Button</button></div></div>
             <div className="form-canvas">
               <header><strong>{name}</strong><small>FORM DESIGN</small></header>
-              {controls.length === 0 ? <div className="form-canvas-empty"><LayoutTemplate size={24} /><strong>Your form is empty</strong><span>Select a field on the left to add its bound control.</span></div> : controls.map((control, i) => (
+              {controls.length === 0 ? <div className="form-canvas-empty"><LayoutTemplate size={24} /><strong>Your form is empty</strong><span>Add a field, label, or command button to start the layout.</span></div> : controls.map((control, i) => (
               <div className="form-control-card" key={`${control.field}-${i}`}>
-                <div className="form-control-card-heading"><span className="form-control-grip" aria-hidden="true">⠿</span><span>Bound field · {control.field}</span><div className="form-control-move">
-                  <button className="btn-sec" aria-label={`Move ${control.field} up`} disabled={i === 0} onClick={() => setControls((previous) => { const next = [...previous]; [next[i - 1], next[i]] = [next[i], next[i - 1]]; return next; })}>↑</button>
-                  <button className="btn-sec" aria-label={`Move ${control.field} down`} disabled={i === controls.length - 1} onClick={() => setControls((previous) => { const next = [...previous]; [next[i + 1], next[i]] = [next[i], next[i + 1]]; return next; })}>↓</button>
-                  <button className="btn-sec" aria-label={`Remove ${control.field}`} onClick={() => setControls((previous) => previous.filter((_, index) => index !== i))}>×</button>
+                <div className="form-control-card-heading"><span className="form-control-grip" aria-hidden="true">⠿</span><span>{control.field ? `Bound field · ${control.field}` : control.type === 'button' ? 'Command button' : 'Unbound label'}</span><div className="form-control-move">
+                  <button className="btn-sec" aria-label={`Move ${control.label || control.field || (control.type === 'button' ? 'Command button' : 'Label')} up`} disabled={i === 0} onClick={() => setControls((previous) => { const next = [...previous]; [next[i - 1], next[i]] = [next[i], next[i - 1]]; return next; })}>↑</button>
+                  <button className="btn-sec" aria-label={`Move ${control.label || control.field || (control.type === 'button' ? 'Command button' : 'Label')} down`} disabled={i === controls.length - 1} onClick={() => setControls((previous) => { const next = [...previous]; [next[i + 1], next[i]] = [next[i], next[i + 1]]; return next; })}>↓</button>
+                  <button className="btn-sec" aria-label={`Remove ${control.label || control.field || (control.type === 'button' ? 'Command button' : 'Label')}`} onClick={() => setControls((previous) => previous.filter((_, index) => index !== i))}>×</button>
                 </div></div>
                 <div className="form-control-config">
-                  <label>Caption<input aria-label={`${control.field} label`} value={control.label} onChange={(e) => updateControl(i, { label: e.target.value })} /></label>
-                  <label>Control type<select aria-label={`${control.field} control type`} value={control.type} onChange={(e) => updateControl(i, { type: e.target.value as (typeof controls)[number]['type'] })}>
-                    <option value="text">Text Box</option><option value="textarea">Long Text Box</option><option value="number">Number</option><option value="date">Date/Time</option><option value="checkbox">Check Box</option>
+                  <label>Caption<input aria-label={`${control.label || control.field || (control.type === 'button' ? 'Command button' : 'Label')} caption`} value={control.label} onChange={(e) => updateControl(i, { label: e.target.value })} /></label>
+                  <label>Control type<select aria-label={`${control.label || control.field || (control.type === 'button' ? 'Command button' : 'Label')} control type`} value={control.type} onChange={(e) => { const type = e.target.value as FormControlType; updateControl(i, { type, ...(type === 'label' ? { action: undefined } : {}) }); }}>
+                    {control.field ? <><option value="text">Text Box</option><option value="textarea">Long Text Box</option><option value="number">Number</option><option value="date">Date/Time</option><option value="checkbox">Check Box</option></> : <><option value="label">Label</option><option value="button">Command Button</option></>}
                   </select></label>
+                  {!control.field && control.type === 'button' && <label>Button action<select aria-label={`${control.label} action`} value={control.action || 'save'} onChange={(e) => updateControl(i, { action: e.target.value as FormCommand })}><option value="save">Save Record</option><option value="new">New Record</option><option value="first">First Record</option><option value="previous">Previous Record</option><option value="next">Next Record</option><option value="last">Last Record</option></select></label>}
                 </div>
               </div>
               ))}
@@ -1340,32 +1882,56 @@ const FormView = React.memo(function FormView({ name, dbInfo, onSaved, setStatus
           <div className={`form-split-view ${mode === 'split' ? `form-split-${splitOrientation}` : ''}`}>
           <div className="form-record-card">
             <div className="form-record-heading"><div><span className="eyebrow">DATA ENTRY FORM</span><strong>{name}</strong></div><span>Source · {tableName}</span></div>
-            {controls.filter((control) => schema.some((field) => field.name === control.field)).map((control) => (
-              <div key={control.field} style={{ display: 'grid', gridTemplateColumns: 'minmax(130px, 1fr) minmax(200px, 2fr)', gap: 12, alignItems: 'center', marginBottom: 10 }}>
-                <label htmlFor={`form-${control.field}`} style={{ fontWeight: 600 }}>{control.label || control.field}</label>
+            {formControlItems.map((item) => {
+              const { control, index } = item;
+              if (item.kind === 'unbound') {
+                const controlId = `form-${name}-unbound-${index}`;
+                return control.type === 'label'
+                  ? <div key={controlId} className="form-unbound-label">{control.label || 'Label'}</div>
+                  : <button key={controlId} type="button" className="btn-accent form-command-button" disabled={!tableName || recordsLoading || saving || ((control.action || 'save') === 'save' && !isNewRecord && !current)} onClick={() => runFormCommand(control.action)}>{control.label || 'Run command'}</button>;
+              }
+              const { field } = item;
+              const fieldName = field.name;
+              const readOnly = ['AutoNumber', 'Calculated', 'Attachment', 'OLE Object'].includes(field.accessType);
+              const controlId = `form-${name}-${fieldName}-${index}`;
+              const value = draft[fieldName];
+              return <div key={controlId} style={{ display: 'grid', gridTemplateColumns: 'minmax(130px, 1fr) minmax(200px, 2fr)', gap: 12, alignItems: 'center', marginBottom: 10 }}>
+                <label htmlFor={controlId} style={{ fontWeight: 600 }}>{control.label || control.field}</label>
                 {control.type === 'checkbox' ? (
-                  <input id={`form-${control.field}`} type="checkbox" checked={!!draft[control.field]} onChange={(e) => setDraft((previous) => ({ ...previous, [control.field]: e.target.checked ? 1 : 0 }))} />
+                  <input id={controlId} type="checkbox" checked={accessYesNoValue(value)} disabled={readOnly || recordsLoading || saving} onChange={(e) => setDraft((previous) => ({ ...previous, [fieldName]: e.target.checked ? 1 : 0 }))} />
                 ) : control.type === 'textarea' ? (
-                  <textarea id={`form-${control.field}`} rows={3} value={draft[control.field] ?? ''} onChange={(e) => setDraft((previous) => ({ ...previous, [control.field]: e.target.value }))} />
+                  <textarea id={controlId} rows={3} value={value ?? ''} disabled={readOnly || recordsLoading || saving} onChange={(e) => setDraft((previous) => ({ ...previous, [fieldName]: e.target.value }))} />
                 ) : (
-                  <input id={`form-${control.field}`} type={control.type === 'date' ? 'datetime-local' : control.type === 'number' ? 'number' : 'text'} value={draft[control.field] ?? ''} disabled={schema.find((field) => field.name === control.field)?.accessType === 'AutoNumber'} onChange={(e) => setDraft((previous) => ({ ...previous, [control.field]: e.target.value }))} />
+                  <input id={controlId} type={control.type === 'date' ? 'datetime-local' : control.type === 'number' ? 'number' : 'text'} step={control.type === 'date' ? '1' : undefined} value={['Attachment', 'OLE Object'].includes(field.accessType) ? (value ? '[Binary data]' : '') : control.type === 'date' ? formDateTimeValue(value) : value ?? ''} disabled={readOnly || recordsLoading || saving} onChange={(e) => setDraft((previous) => ({ ...previous, [fieldName]: e.target.value }))} />
                 )}
-              </div>
-            ))}
+              </div>;
+            })}
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, borderTop: '1px solid var(--border)', paddingTop: 12, marginTop: 12 }}>
-              <button className="btn-sec" disabled={idx <= 0} onClick={() => setIdx(0)}>|◀</button>
-              <button className="btn-sec" disabled={idx <= 0} onClick={() => setIdx((i) => i - 1)}>◀</button>
-              <span>Record {isNewRecord ? 'New' : idx + 1} of {rows.length}</span>
-              <button className="btn-sec" disabled={isNewRecord || idx >= rows.length - 1} onClick={() => setIdx((i) => i + 1)}>▶</button>
-              <button className="btn-sec" disabled={isNewRecord || rows.length === 0} onClick={() => setIdx(rows.length - 1)}>▶|</button>
-              <button className="btn-sec" onClick={() => setIdx(rows.length)}>New Record</button>
-              <button className="btn-sec" disabled={!current} onClick={() => setDraft({ ...current })}>Undo</button>
+              <button className="btn-sec" disabled={recordsLoading || saving || idx <= 0} onClick={() => navigateTo(0)}>|◀</button>
+              <button className="btn-sec" disabled={recordsLoading || saving || idx <= 0} onClick={() => navigateTo(idx - 1)}>◀</button>
+              <span>Record {isNewRecord ? 'New' : idx + 1} of {totalRecords}{recordsLoading ? ' · Loading…' : ''}</span>
+              <button className="btn-sec" disabled={recordsLoading || saving || isNewRecord || idx >= totalRecords - 1} onClick={() => navigateTo(idx + 1)}>▶</button>
+              <button className="btn-sec" disabled={recordsLoading || saving || totalRecords === 0 || idx === totalRecords - 1} onClick={() => navigateTo(totalRecords - 1)}>▶|</button>
+              <button className="btn-sec" disabled={recordsLoading || saving || isNewRecord} onClick={() => navigateTo(totalRecords)}>New Record</button>
+              <button className="btn-sec" disabled={!isDirty || recordsLoading || saving} onClick={() => setDraft(current ? { ...current } : {})}>Undo</button>
             </div>
           </div>
-          {mode === 'split' && <section className="form-split-datasheet"><header><strong>Datasheet</strong><span>{rows.length >= 500 ? 'Showing first 500 records' : `${rows.length} records`}</span></header><div className="form-split-grid-scroll"><table className="grid-table"><thead><tr><th className="form-row-selector" aria-label="Current record" />{schema.map((field) => <th key={field.name}>{field.name}</th>)}</tr></thead><tbody>{rows.map((record, rowIndex) => <tr key={record._rowid_ ?? rowIndex} className={rowIndex === idx ? 'selected' : ''} tabIndex={0} onClick={() => setIdx(rowIndex)} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setIdx(rowIndex); } }}>{<td className="form-row-selector">{rowIndex === idx ? '›' : ''}</td>}{schema.map((field) => <td key={field.name}>{String(record[field.name] ?? '')}</td>)}</tr>)}</tbody></table></div></section>}
+          {mode === 'split' && <section className="form-split-datasheet"><header><strong>Datasheet</strong><span>{rows.length ? `Showing ${pageOffset + 1}–${pageOffset + rows.length} of ${totalRecords}` : recordsLoading ? 'Loading records…' : totalRecords ? 'No records on this page' : 'No records'}</span></header><div className="form-split-grid-scroll"><table className="grid-table"><thead><tr><th className="form-row-selector" aria-label="Current record" />{schema.map((field) => <th key={field.name}>{field.name}</th>)}</tr></thead><tbody>{rows.map((record, rowIndex) => { const absoluteIndex = pageOffset + rowIndex; return <tr key={record._rowid_ ?? absoluteIndex} className={absoluteIndex === idx ? 'selected' : ''} tabIndex={recordsLoading ? -1 : 0} aria-disabled={recordsLoading} onClick={() => { if (!recordsLoading && !saving) navigateTo(absoluteIndex); }} onKeyDown={(event) => { if (!recordsLoading && !saving && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); navigateTo(absoluteIndex); } }}><td className="form-row-selector">{absoluteIndex === idx ? '›' : ''}</td>{schema.map((field) => <td key={field.name}>{String(record[field.name] ?? '')}</td>)}</tr>; })}</tbody></table></div></section>}
           </div>
           <p style={{ color: 'var(--muted)', fontSize: 12 }}>Changes are saved when you choose <strong>Save Record</strong>. Selecting a row in the datasheet changes the current form record.</p>
         </>
+      )}
+      {discardAction && (
+        <div role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setDiscardAction(null); }} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1200, padding: 20 }}>
+          <section ref={discardDialogRef} role="alertdialog" aria-modal="true" aria-labelledby={`discard-form-title-${name}`} aria-describedby={`discard-form-description-${name}`} style={{ width: 'min(420px, 100%)', background: 'var(--surface)', color: 'var(--text)', border: '1px solid var(--border)', borderRadius: 12, padding: 22, boxShadow: '0 16px 48px rgba(0,0,0,0.35)' }}>
+            <h3 id={`discard-form-title-${name}`} style={{ margin: '0 0 8px' }}>Discard unsaved changes?</h3>
+            <p id={`discard-form-description-${name}`} style={{ margin: '0 0 20px', color: 'var(--muted)' }}>Your edits to this record have not been saved. Discard them and continue?</p>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <button className="btn-sec" onClick={() => setDiscardAction(null)}>Keep Editing</button>
+              <button className="btn-accent" onClick={() => { const action = discardAction; setDraft(current ? { ...current } : {}); setDiscardAction(null); action?.(); }}>Discard Changes</button>
+            </div>
+          </section>
+        </div>
       )}
     </div>
   );
@@ -1558,31 +2124,7 @@ function ModuleView({ name, dbInfo, onSaved, setStatus }: { name: string; dbInfo
 }
 
 function RelationshipsView({ dbInfo, setStatus }: { dbInfo: DbInfo; setStatus: (s: string) => void }) {
-  const [rels, setRels] = useState<any[]>([]);
-  const [fromT, setFromT] = useState(dbInfo.tables[0] || '');
-  const [fromF, setFromF] = useState('ID');
-  const [toT, setToT] = useState(dbInfo.tables[0] || '');
-  const [toF, setToF] = useState('ID');
-
-  useEffect(() => { window.openAccess.listRelationships().then(setRels); }, []);
-
-  return (
-    <div>
-      <h3>Relationships</h3>
-      <div style={{ display: 'flex', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
-        <select value={fromT} onChange={(e) => setFromT(e.target.value)}>{dbInfo.tables.map((t) => <option key={t}>{t}</option>)}</select>
-        <input value={fromF} onChange={(e) => setFromF(e.target.value)} placeholder="From field" />
-        <span>→</span>
-        <select value={toT} onChange={(e) => setToT(e.target.value)}>{dbInfo.tables.map((t) => <option key={t}>{t}</option>)}</select>
-        <input value={toF} onChange={(e) => setToF(e.target.value)} placeholder="To field" />
-        <button className="btn-accent" onClick={async () => { setRels(await window.openAccess.addRelationship(fromT, fromF, toT, toF, true)); setStatus('Relationship added'); }}>Add</button>
-      </div>
-      <table className="grid-table">
-        <thead><tr><th>From</th><th>To</th><th>Enforce RI</th><th></th></tr></thead>
-        <tbody>{rels.map((r) => <tr key={r.id}><td>{r.from_table}.{r.from_field}</td><td>{r.to_table}.{r.to_field}</td><td>{r.enforce_ri ? 'Yes' : 'No'}</td><td><button className="btn-sec" onClick={async () => { setRels(await window.openAccess.deleteRelationship(r.id)); setStatus('Relationship deleted'); }}>×</button></td></tr>)}</tbody>
-      </table>
-    </div>
-  );
+  return <RelationshipDesigner database={dbInfo} setStatus={setStatus} />;
 }
 
 function UsersModal({ onClose, setStatus }: { onClose: () => void; setStatus: (s: string) => void }) {

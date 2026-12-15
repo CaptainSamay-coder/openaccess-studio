@@ -6,6 +6,11 @@ const ROW_HEIGHT = 28;
 const PAGE_SIZE = 200;
 const VISIBLE_COUNT = 22;
 
+function booleanValue(value: unknown): boolean {
+  if (value === true || value === 1 || value === -1) return true;
+  return ['true', 'yes', 'y', '1', '-1', 'on'].includes(String(value ?? '').trim().toLocaleLowerCase('en-US'));
+}
+
 export const AccessDatasheet = React.memo(function AccessDatasheet({ tableName, setStatus, fieldAddRequest }: { tableName: string; setStatus: (s: string) => void; fieldAddRequest?: { sequence: number; accessType: string } | null }) {
   const [schema, setSchema] = useState<FieldDef[]>([]);
   const [rows, setRows] = useState<Record<string, any>[]>([]);
@@ -231,30 +236,52 @@ export const AccessDatasheet = React.memo(function AccessDatasheet({ tableName, 
                 <div className="datasheet-row-number">{isActive ? '▶' : (absoluteIndex + 1).toLocaleString()}</div>
                 {schema.map((field, columnIndex) => (
                   <div key={field.name} className="datasheet-cell" style={{ width: colWidths[field.name] || 150 }}>
-                    <input
-                      aria-label={`${field.name}, record ${absoluteIndex + 1}`}
-                      defaultValue={row[field.name] ?? ''}
-                      onKeyDown={(event) => handleCellKeyDown(event, rowIndex, columnIndex)}
-                      onBlur={async (event) => {
-                        if (String(row[field.name] ?? '') === event.target.value) return;
-                        try {
+                    {field.accessType === 'Yes/No' ? (
+                      <input
+                        type="checkbox"
+                        className="datasheet-boolean"
+                        aria-label={`${field.name}, record ${absoluteIndex + 1}`}
+                        checked={booleanValue(row[field.name])}
+                        onChange={async (event) => {
+                          const value = event.target.checked;
                           setErrorMsg(null);
-                          await window.openAccess.updateRow(tableName, row._rowid_, { [field.name]: event.target.value });
-                          setStatus(`Saved record ${absoluteIndex + 1}`);
-                          await loadPage(page);
-                        } catch (error: any) {
-                          setErrorMsg(error?.message || 'Could not save this field.');
-                          event.target.value = String(row[field.name] ?? '');
-                        }
-                      }}
-                    />
+                          setRows((current) => current.map((record, index) => index === rowIndex ? { ...record, [field.name]: value } : record));
+                          try {
+                            await window.openAccess.updateRow(tableName, row._rowid_, { [field.name]: value }, row);
+                            setStatus(`Saved ${field.name} for record ${absoluteIndex + 1}`);
+                            await loadPage(page);
+                          } catch (error: any) {
+                            await loadPage(page);
+                            setErrorMsg(error?.message || 'Could not save this field.');
+                          }
+                        }}
+                      />
+                    ) : (
+                      <input
+                        aria-label={`${field.name}, record ${absoluteIndex + 1}`}
+                        defaultValue={row[field.name] ?? ''}
+                        onKeyDown={(event) => handleCellKeyDown(event, rowIndex, columnIndex)}
+                        onBlur={async (event) => {
+                          if (String(row[field.name] ?? '') === event.target.value) return;
+                          try {
+                            setErrorMsg(null);
+                            await window.openAccess.updateRow(tableName, row._rowid_, { [field.name]: event.target.value }, row);
+                            setStatus(`Saved record ${absoluteIndex + 1}`);
+                            await loadPage(page);
+                          } catch (error: any) {
+                            setErrorMsg(error?.message || 'Could not save this field.');
+                            event.target.value = String(row[field.name] ?? '');
+                          }
+                        }}
+                      />
+                    )}
                   </div>
                 ))}
                 <div className="datasheet-cell datasheet-add-field-cell" aria-hidden="true" />
                 <div className="datasheet-delete-cell">
                   <button className="btn-sec" title={`Delete record ${absoluteIndex + 1}`} aria-label={`Delete record ${absoluteIndex + 1}`} onClick={async () => {
                     try {
-                      await window.openAccess.deleteRow(tableName, row._rowid_);
+                      await window.openAccess.deleteRow(tableName, row._rowid_, row);
                       setStatus(`Deleted record ${absoluteIndex + 1}`);
                       if (rows.length === 1 && page > 0) setPage((current) => current - 1);
                       else await loadPage(page);
@@ -272,13 +299,23 @@ export const AccessDatasheet = React.memo(function AccessDatasheet({ tableName, 
             <div className="datasheet-row-number">*</div>
             {schema.map((field) => (
               <div key={field.name} className="datasheet-cell" style={{ width: colWidths[field.name] || 150 }}>
-                <input
-                  aria-label={`New record, ${field.name}`}
-                  placeholder={field.accessType === 'AutoNumber' ? '(New)' : field.name}
-                  disabled={field.accessType === 'AutoNumber'}
-                  value={newRow[field.name] ?? ''}
-                  onChange={(event) => setNewRow((previous) => ({ ...previous, [field.name]: event.target.value }))}
-                />
+                {field.accessType === 'Yes/No' ? (
+                  <input
+                    type="checkbox"
+                    className="datasheet-boolean"
+                    aria-label={`New record, ${field.name}`}
+                    checked={booleanValue(Object.prototype.hasOwnProperty.call(newRow, field.name) ? newRow[field.name] : field.defaultValue)}
+                    onChange={(event) => setNewRow((previous) => ({ ...previous, [field.name]: event.target.checked }))}
+                  />
+                ) : (
+                  <input
+                    aria-label={`New record, ${field.name}`}
+                    placeholder={field.accessType === 'AutoNumber' ? '(New)' : field.name}
+                    disabled={field.accessType === 'AutoNumber'}
+                    value={newRow[field.name] ?? ''}
+                    onChange={(event) => setNewRow((previous) => ({ ...previous, [field.name]: event.target.value }))}
+                  />
+                )}
               </div>
             ))}
             <div className="datasheet-cell datasheet-add-field-cell" aria-hidden="true" />

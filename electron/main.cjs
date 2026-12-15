@@ -4,6 +4,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
 const { spawn } = require('node:child_process');
+const { isTrustedRendererEvent, isTrustedRendererUrl } = require('./ipcSecurity.cjs');
 
 let engine = null;
 let mainWindow = null;
@@ -37,11 +38,25 @@ async function useSqliteEngine() {
   }
 }
 
+// Packaged builds keep app code in app.asar, which PowerShell cannot open. Scripts
+// listed in electron-builder's asarUnpack live beside it in app.asar.unpacked.
+function electronResourcePath(fileName) {
+  const packagedDirectory = __dirname.includes('app.asar')
+    ? __dirname.replace('app.asar', 'app.asar.unpacked')
+    : __dirname;
+  const candidates = [
+    path.join(packagedDirectory, fileName),
+    path.join(__dirname, fileName),
+    path.join(process.resourcesPath || '', 'electron', fileName)
+  ];
+  return candidates.find((candidate) => fs.existsSync(candidate)) || candidates[0];
+}
+
 function readAccessDatabase(databasePath) {
   if (process.platform !== 'win32') {
     throw new Error('Microsoft Access database import is currently available on Windows with the Access Database Engine installed.');
   }
-  const importScript = path.join(__dirname, 'importAccess.ps1');
+  const importScript = electronResourcePath('importAccess.ps1');
   const tempDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'openaccess-import-'));
   const outputPath = path.join(tempDirectory, 'access-data.json');
   return new Promise((resolve, reject) => {
@@ -94,11 +109,31 @@ function createWindow() {
     mainWindow.setAppDetails({ appId: appUserModelId, appIconPath: appIconIco });
   }
 
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    if (isTrustedRendererUrl(url, process.env.VITE_DEV_SERVER_URL || '', path.join(__dirname, '..', 'dist', 'index.html'))) return;
+    event.preventDefault();
+    if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
+  });
+
   if (process.env.VITE_DEV_SERVER_URL) {
     mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
   } else {
     mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
   }
+}
+
+function registerTrustedIpc(channel, handler) {
+  ipcMain['handle'](channel, (event, ...args) => {
+    const appHtmlPath = path.join(__dirname, '..', 'dist', 'index.html');
+    if (!isTrustedRendererEvent(event, mainWindow, process.env.VITE_DEV_SERVER_URL || '', appHtmlPath)) {
+      throw new Error(`Rejected IPC request from an untrusted renderer for ${channel}.`);
+    }
+    return handler(event, ...args);
+  });
 }
 
 function publishUpdateState(state) {
@@ -155,7 +190,7 @@ app.whenReady().then(async () => {
   if (process.platform !== 'darwin') Menu.setApplicationMenu(null);
   await initEngine();
 
-  ipcMain.handle('db:create', async (_e, filePath) => {
+  registerTrustedIpc('db:create', async (_e, filePath) => {
     if (!filePath) {
       const res = await dialog.showSaveDialog(mainWindow, {
         title: 'Create OpenAccess Database',
@@ -181,7 +216,7 @@ app.whenReady().then(async () => {
     return engine.createDatabase(filePath);
   });
 
-  ipcMain.handle('db:open', async (_e, filePath) => {
+  registerTrustedIpc('db:open', async (_e, filePath) => {
     if (!filePath) {
       const res = await dialog.showOpenDialog(mainWindow, {
         title: 'Open OpenAccess Database',
@@ -205,44 +240,60 @@ app.whenReady().then(async () => {
     return engine.openDatabase(filePath);
   });
 
-  ipcMain.handle('app:get-version', () => app.getVersion());
-  ipcMain.handle('app:get-update-state', () => lastUpdateState);
-  ipcMain.handle('app:check-updates', () => checkForUpdates());
-  ipcMain.handle('app:install-update', () => {
+  registerTrustedIpc('app:get-version', () => app.getVersion());
+  registerTrustedIpc('app:get-update-state', () => lastUpdateState);
+  registerTrustedIpc('app:check-updates', () => checkForUpdates());
+  registerTrustedIpc('app:install-update', () => {
     if (!updateDownloaded || !canUseAutoUpdater()) return false;
     autoUpdater.quitAndInstall(false, true);
     return true;
   });
 
-  ipcMain.handle('db:close', async () => { await engine.closeDatabase(); await initEngine(); return true; });
-  ipcMain.handle('db:info', () => engine.getDatabaseInfo());
-  ipcMain.handle('db:createTable', (_e, name, fields) => engine.createTable(name, fields));
-  ipcMain.handle('db:saveTableDesign', (_e, name, fields) => engine.saveTableDesign(name, fields));
-  ipcMain.handle('db:getTableSchema', (_e, name) => engine.getTableSchema(name));
-  ipcMain.handle('db:dropTable', (_e, name) => { engine.dropTable(name); return true; });
-  ipcMain.handle('db:renameTable', (_e, oldName, newName) => { engine.renameTable(oldName, newName); return true; });
-  ipcMain.handle('db:getRows', (_e, name, limit) => engine.getRows(name, limit));
-  ipcMain.handle('db:getDatasheetPage', (_e, name, limit, offset, sortBy, sortAsc, filter) => engine.getDatasheetPage(name, limit, offset, sortBy, sortAsc, filter));
-  ipcMain.handle('db:getReportPage', (_e, name, limit, offset, sortBy) => engine.getReportPage(name, limit, offset, sortBy));
-  ipcMain.handle('db:insertRow', (_e, name, row) => engine.insertRow(name, row));
-  ipcMain.handle('db:updateRow', (_e, name, rowid, patch) => engine.updateRow(name, rowid, patch));
-  ipcMain.handle('db:deleteRow', (_e, name, rowid) => engine.deleteRow(name, rowid));
-  ipcMain.handle('db:runSql', (_e, sql, params) => engine.runSql(sql, params));
-  ipcMain.handle('db:saveObject', (_e, kind, name, def, grp) => engine.saveObject(kind, name, def, grp));
-  ipcMain.handle('db:listObjects', () => engine.listObjects());
-  ipcMain.handle('db:deleteObject', (_e, kind, name) => { engine.deleteObject(kind, name); return true; });
-  ipcMain.handle('db:addRelationship', (_e, fT, fF, tT, tF, ri) => engine.addRelationship(fT, fF, tT, tF, ri));
-  ipcMain.handle('db:listRelationships', () => engine.listRelationships());
-  ipcMain.handle('db:deleteRelationship', (_e, id) => engine.deleteRelationship(id));
-  ipcMain.handle('db:createUser', (_e, u, p, r) => engine.createUser(u, p, r));
-  ipcMain.handle('db:authenticateUser', (_e, u, p) => engine.authenticateUser(u, p));
-  ipcMain.handle('db:changePassword', (_e, u, p) => engine.changePassword(u, p));
-  ipcMain.handle('db:listUsers', () => engine.listUsers());
-  ipcMain.handle('db:deleteUser', (_e, id) => engine.deleteUser(id));
-  ipcMain.handle('db:addReview', (_e, email, rating, comment) => engine.addReview(email, rating, comment));
-  ipcMain.handle('db:listReviews', () => engine.listReviews());
-  ipcMain.handle('db:compact', () => engine.compactAndRepair());
-  ipcMain.handle('db:backup', async () => {
+  registerTrustedIpc('db:close', async () => { await engine.closeDatabase(); await initEngine(); return true; });
+  registerTrustedIpc('db:info', () => engine.getDatabaseInfo());
+  registerTrustedIpc('db:createTable', (_e, name, fields) => engine.createTable(name, fields));
+  registerTrustedIpc('db:saveTableDesign', (_e, name, fields) => engine.saveTableDesign(name, fields));
+  registerTrustedIpc('db:getTableSchema', (_e, name) => engine.getTableSchema(name));
+  registerTrustedIpc('db:dropTable', (_e, name) => { engine.dropTable(name); return true; });
+  registerTrustedIpc('db:renameTable', (_e, oldName, newName) => { engine.renameTable(oldName, newName); return true; });
+  registerTrustedIpc('db:getRows', (_e, name, limit) => engine.getRows(name, limit));
+  registerTrustedIpc('db:getDatasheetPage', (_e, name, limit, offset, sortBy, sortAsc, filter) => engine.getDatasheetPage(name, limit, offset, sortBy, sortAsc, filter));
+  registerTrustedIpc('db:getRecordIndex', (_e, name, field, value) => engine.getRecordIndex(name, field, value));
+  registerTrustedIpc('db:getReportPage', (_e, name, limit, offset, sortBy) => engine.getReportPage(name, limit, offset, sortBy));
+  registerTrustedIpc('db:insertRow', (_e, name, row) => engine.insertRow(name, row));
+  registerTrustedIpc('db:updateRow', (_e, name, rowid, patch, original) => engine.updateRow(name, rowid, patch, original));
+  registerTrustedIpc('db:deleteRow', (_e, name, rowid, original) => engine.deleteRow(name, rowid, original));
+  registerTrustedIpc('db:runSql', (_e, sql, params) => engine.runSql(sql, params));
+  registerTrustedIpc('db:saveObject', (_e, kind, name, def, grp) => engine.saveObject(kind, name, def, grp));
+  registerTrustedIpc('db:listObjects', () => engine.listObjects());
+  registerTrustedIpc('db:deleteObject', (_e, kind, name) => { engine.deleteObject(kind, name); return true; });
+  registerTrustedIpc('db:addRelationship', (_e, fT, fF, tT, tF, ri) => engine.addRelationship(fT, fF, tT, tF, ri));
+  registerTrustedIpc('db:listRelationships', () => engine.listRelationships());
+  registerTrustedIpc('db:deleteRelationship', (_e, id) => engine.deleteRelationship(id));
+  registerTrustedIpc('db:createUser', (_e, u, p, r) => engine.createUser(u, p, r));
+  registerTrustedIpc('db:authenticateUser', (_e, u, p) => engine.authenticateUser(u, p));
+  registerTrustedIpc('db:changePassword', (_e, u, p) => engine.changePassword(u, p));
+  registerTrustedIpc('db:listUsers', () => engine.listUsers());
+  registerTrustedIpc('db:deleteUser', (_e, id) => engine.deleteUser(id));
+  registerTrustedIpc('db:addReview', (_e, email, rating, comment) => engine.addReview(email, rating, comment));
+  registerTrustedIpc('db:listReviews', () => engine.listReviews());
+  registerTrustedIpc('db:compact', () => engine.compactAndRepair({ helperPath: electronResourcePath('compactAccess.ps1') }));
+  registerTrustedIpc('db:saveDocumentation', async (_e, html, databaseName) => {
+    if (typeof html !== 'string' || html.length > 12_000_000) throw new Error('The database documentation is empty or exceeds the 12 MB export limit.');
+    if (!/^<!doctype html>/i.test(html.trimStart()) || /<\s*script\b/i.test(html) || !/Content-Security-Policy/i.test(html)) {
+      throw new Error('The documentation export must be a self-contained HTML report without scripts.');
+    }
+    const safeName = String(databaseName || 'Database').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim().slice(0, 100) || 'Database';
+    const res = await dialog.showSaveDialog(mainWindow, {
+      title: 'Export Database Documentation',
+      defaultPath: `${safeName}-documentation.html`,
+      filters: [{ name: 'HTML document', extensions: ['html'] }]
+    });
+    if (res.canceled || !res.filePath) return null;
+    fs.writeFileSync(res.filePath, html, 'utf8');
+    return { path: res.filePath };
+  });
+  registerTrustedIpc('db:backup', async () => {
     const res = await dialog.showSaveDialog(mainWindow, {
       title: 'Backup Database',
       defaultPath: `backup-${Date.now()}${/\.accdb$/i.test(engine.dbPath || '') ? '.accdb' : '.oadb'}`,
@@ -251,7 +302,31 @@ app.whenReady().then(async () => {
     if (res.canceled || !res.filePath) return null;
     return engine.backupDatabase(res.filePath);
   });
-  ipcMain.handle('db:exportCsv', async (_e, tableName) => {
+  registerTrustedIpc('db:share', async (_e, method) => {
+    if (!['email', 'whatsapp'].includes(method)) throw new Error('Choose email or WhatsApp to share this database.');
+    const sourcePath = engine.dbPath;
+    if (!sourcePath) throw new Error('Open a database before sharing it.');
+    const extension = /\.accdb$/i.test(sourcePath) ? 'accdb' : 'oadb';
+    const baseName = path.basename(sourcePath, path.extname(sourcePath));
+    const res = await dialog.showSaveDialog(mainWindow, {
+      title: 'Create a shareable database copy',
+      defaultPath: `${baseName}-share.${extension}`,
+      filters: [{ name: `${extension.toUpperCase()} database`, extensions: [extension] }]
+    });
+    if (res.canceled || !res.filePath) return null;
+    if (path.resolve(res.filePath).toLowerCase() === path.resolve(sourcePath).toLowerCase()) {
+      throw new Error('Choose a different file name so the open database is not overwritten.');
+    }
+    const result = await engine.backupDatabase(res.filePath);
+    const fileName = path.basename(res.filePath);
+    const message = `OpenAccess Studio database: ${fileName}. I have saved a copy for you; please attach it to this message.`;
+    const target = method === 'whatsapp'
+      ? `https://wa.me/?text=${encodeURIComponent(message)}`
+      : `mailto:?subject=${encodeURIComponent(`OpenAccess Studio database: ${fileName}`)}&body=${encodeURIComponent(`${message}\n\nSaved copy: ${res.filePath}\n\nPlease attach the saved database file before sending.`)}`;
+    await shell.openExternal(target);
+    return { ...result, method, fileName };
+  });
+  registerTrustedIpc('db:exportCsv', async (_e, tableName) => {
     const csv = await engine.exportCsv(tableName);
     const res = await dialog.showSaveDialog(mainWindow, {
       title: `Export ${tableName} to CSV`,
@@ -262,7 +337,7 @@ app.whenReady().then(async () => {
     fs.writeFileSync(res.filePath, csv, 'utf8');
     return { path: res.filePath };
   });
-  ipcMain.handle('db:importCsv', async (_e, tableName) => {
+  registerTrustedIpc('db:importCsv', async (_e, tableName) => {
     const res = await dialog.showOpenDialog(mainWindow, {
       title: 'Import CSV',
       properties: ['openFile'],
@@ -274,7 +349,7 @@ app.whenReady().then(async () => {
     return engine.importCsv(target, csvText);
   });
 
-  ipcMain.handle('db:exportJson', async (_e, tableName) => {
+  registerTrustedIpc('db:exportJson', async (_e, tableName) => {
     const json = await engine.exportJson(tableName);
     const res = await dialog.showSaveDialog(mainWindow, {
       title: `Export ${tableName} to JSON`,
@@ -286,7 +361,7 @@ app.whenReady().then(async () => {
     return { path: res.filePath };
   });
 
-  ipcMain.handle('db:importJson', async (_e, tableName) => {
+  registerTrustedIpc('db:importJson', async (_e, tableName) => {
     const res = await dialog.showOpenDialog(mainWindow, {
       title: 'Import JSON',
       properties: ['openFile'],
@@ -298,7 +373,7 @@ app.whenReady().then(async () => {
     return engine.importJson(target, jsonText);
   });
 
-  ipcMain.handle('db:exportPdf', async (_e, defaultName) => {
+  registerTrustedIpc('db:exportPdf', async (_e, defaultName) => {
     const res = await dialog.showSaveDialog(mainWindow, {
       title: 'Export Report to PDF',
       defaultPath: `${defaultName || 'Report'}.pdf`,
@@ -310,7 +385,7 @@ app.whenReady().then(async () => {
     return { path: res.filePath };
   });
 
-  ipcMain.handle('db:exportExcel', async (_e, tableName) => {
+  registerTrustedIpc('db:exportExcel', async (_e, tableName) => {
     const buf = await engine.exportExcel(tableName);
     const res = await dialog.showSaveDialog(mainWindow, {
       title: `Export ${tableName} to Excel`,
@@ -322,7 +397,7 @@ app.whenReady().then(async () => {
     return { path: res.filePath };
   });
 
-  ipcMain.handle('db:importExcel', async (_e, tableName) => {
+  registerTrustedIpc('db:importExcel', async (_e, tableName) => {
     const res = await dialog.showOpenDialog(mainWindow, {
       title: 'Import Excel',
       properties: ['openFile'],
@@ -334,7 +409,7 @@ app.whenReady().then(async () => {
     return engine.importExcel(target, buf);
   });
 
-  ipcMain.handle('db:importAccess', async () => {
+  registerTrustedIpc('db:importAccess', async () => {
     const res = await dialog.showOpenDialog(mainWindow, {
       title: 'Import Microsoft Access tables',
       properties: ['openFile'],

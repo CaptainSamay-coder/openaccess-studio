@@ -10,6 +10,7 @@ export interface FieldDef {
   validationRule?: string;
   description?: string;
   isPrimary?: boolean;
+    indexed?: 'No' | 'Yes (Duplicates OK)' | 'Yes (No Duplicates)';
 }
 
 export interface DbObject {
@@ -62,10 +63,11 @@ declare global {
       renameTable: (o: string, n: string) => Promise<boolean>;
       getRows: (n: string, l?: number) => Promise<Record<string, any>[]>;
       getDatasheetPage: (n: string, l: number, o: number, s?: string, a?: boolean, f?: string) => Promise<{ rows: Record<string, any>[]; total: number; limit: number; offset: number; sortBy: string; sortAsc: boolean; filter: string }>;
+      getRecordIndex: (n: string, field: string, value: unknown) => Promise<number | null>;
       getReportPage: (n: string, l: number, o: number, s?: string) => Promise<{ rows: Record<string, any>[]; total: number; limit: number; offset: number }>;
-      insertRow: (n: string, r: Record<string, any>) => Promise<{ lastInsertRowid: number }>;
-      updateRow: (n: string, id: number, p: Record<string, any>) => Promise<{ changes: number }>;
-      deleteRow: (n: string, id: number) => Promise<{ changes: number }>;
+      insertRow: (n: string, r: Record<string, any>) => Promise<{ lastInsertRowid: number | string }>;
+      updateRow: (n: string, id: number | string, p: Record<string, any>, original?: Record<string, any>) => Promise<{ changes: number }>;
+      deleteRow: (n: string, id: number | string, original?: Record<string, any>) => Promise<{ changes: number }>;
       runSql: (s: string, p?: any[]) => Promise<{ kind: string; columns?: string[]; rows?: any[]; changes?: number; truncated?: boolean }>;
       saveObject: (k: ObjectKind, n: string, d: any, g?: string) => Promise<any>;
       listObjects: () => Promise<DbObject[]>;
@@ -82,6 +84,7 @@ declare global {
       listReviews: () => Promise<any[]>;
       compactAndRepair: () => Promise<{ ok: boolean; detail: string }>;
       backupDatabase: () => Promise<{ backupPath: string; sizeBytes: number } | null>;
+      shareDatabase: (method: 'email' | 'whatsapp') => Promise<{ backupPath: string; sizeBytes: number; method: 'email' | 'whatsapp'; fileName: string } | null>;
       exportCsv: (t: string) => Promise<{ path: string } | null>;
       importCsv: (t?: string) => Promise<{ tableName: string; inserted: number } | null>;
       exportJson: (t: string) => Promise<{ path: string } | null>;
@@ -89,7 +92,8 @@ declare global {
       exportPdf: (n?: string) => Promise<{ path: string } | null>;
       exportExcel: (t: string) => Promise<{ path: string } | null>;
       importExcel: (t?: string) => Promise<{ tableName: string; inserted: number } | null>;
-      importAccessDatabase: () => Promise<{ provider: string; tables: { sourceName: string; tableName: string; rows: number }[]; queries?: { sourceName: string; name: string; queryType: number }[]; warnings?: string[]; inserted: number } | null>;
+      importAccessDatabase: () => Promise<{ provider: string; tables: Array<string | { sourceName: string; tableName: string; rows: number }>; queries?: { sourceName: string; name: string; queryType: number }[]; skippedQueries?: { sourceName?: string; reason: string }[]; relationships?: { sourceName?: string; fromTable: string; fromField: string; toTable: string; toField: string; enforceRi: boolean; native: boolean; cascadeUpdates?: boolean; cascadeDeletes?: boolean }[]; skippedTables?: { sourceName?: string; reason: string }[]; skippedRelationships?: { sourceName?: string; reason: string }[]; warnings?: string[]; inserted: number } | null>;
+      saveDatabaseDocumentation: (html: string, databaseName: string) => Promise<{ path: string } | null>;
     };
   }
 }

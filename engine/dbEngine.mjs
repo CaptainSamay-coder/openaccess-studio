@@ -1,9 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, backup as sqliteBackup } from 'node:sqlite';
 import * as XLSX from 'xlsx';
 import { parseCsv, parseJsonRecords, serializeCsv, uniqueFieldNames } from './dataTransfer.mjs';
+import { assertAccessFieldRulesSync } from './accessValidation.mjs';
 
 /**
  * Maps Access field types to SQLite column types + metadata.
@@ -22,6 +23,14 @@ export const ACCESS_FIELD_TYPES = {
   Calculated: 'TEXT'
 };
 
+function sqliteDefaultLiteral(field) {
+  if (field.accessType === 'Yes/No') {
+    const value = String(field.defaultValue ?? '').trim().toLowerCase();
+    return ['1', '-1', 'true', 'yes', 'y', 'on'].includes(value) ? '1' : '0';
+  }
+  return `'${String(field.defaultValue).replace(/'/g, "''")}'`;
+}
+
 export class OpenAccessEngine {
   constructor() {
     this.db = null;
@@ -37,6 +46,20 @@ export class OpenAccessEngine {
       throw new Error(`Invalid identifier: "${name}"`);
     }
     return `"${name.replace(/"/g, '""')}"`;
+  }
+
+  _normalizeReadRow(row) {
+    const maxSafeInteger = BigInt(Number.MAX_SAFE_INTEGER);
+    return Object.fromEntries(Object.entries(row).map(([name, value]) => {
+      if (typeof value !== 'bigint') return [name, value];
+      return [name, value <= maxSafeInteger && value >= -maxSafeInteger ? Number(value) : value.toString()];
+    }));
+  }
+
+  _readAll(sql, ...params) {
+    const statement = this.db.prepare(sql);
+    statement.setReadBigInts(true);
+    return statement.all(...params).map((row) => this._normalizeReadRow(row));
   }
 
   createDatabase(filePath) {
@@ -151,6 +174,7 @@ export class OpenAccessEngine {
         created_at TEXT NOT NULL
       );
     `);
+    try { this.db.exec("ALTER TABLE _oa_field_meta ADD COLUMN indexed TEXT NOT NULL DEFAULT 'No'"); } catch (error) { if (!/duplicate column/i.test(error.message)) throw error; }
   }
 
   _hashPassword(password) {
@@ -250,7 +274,7 @@ export class OpenAccessEngine {
       }
       if (f.required && !f.isPrimary) parts.push('NOT NULL');
       if (f.defaultValue !== undefined && f.defaultValue !== '') {
-        parts.push(`DEFAULT '${String(f.defaultValue).replace(/'/g, "''")}'`);
+        parts.push(`DEFAULT ${sqliteDefaultLiteral(f)}`);
       }
       return parts.join(' ');
     });
@@ -272,6 +296,10 @@ export class OpenAccessEngine {
         f.description ?? null,
         f.isPrimary ? 1 : 0
       );
+      if (f.indexed && f.indexed !== 'No' && !f.isPrimary) {
+        const unique = f.indexed === 'Yes (No Duplicates)' ? 'UNIQUE ' : '';
+        this.db.exec(`CREATE ${unique}INDEX ${this._quoteIdent(`oa_idx_${tableName}_${f.name}`)} ON ${this._quoteIdent(tableName)} (${this._quoteIdent(f.name)})`);
+      }
     }
     return this.getTableSchema(tableName);
   }
@@ -298,7 +326,7 @@ export class OpenAccessEngine {
         if (field.isPrimary && field.accessType === 'AutoNumber') parts.push('PRIMARY KEY AUTOINCREMENT');
         else if (field.isPrimary) parts.push('PRIMARY KEY');
         if (field.required && !field.isPrimary) parts.push('NOT NULL');
-        if (field.defaultValue !== undefined && field.defaultValue !== '') parts.push(`DEFAULT '${String(field.defaultValue).replace(/'/g, "''")}'`);
+        if (field.defaultValue !== undefined && field.defaultValue !== '') parts.push(`DEFAULT ${sqliteDefaultLiteral(field)}`);
         return parts.join(' ');
       });
       this.db.exec(`CREATE TABLE ${this._quoteIdent(name)} (${columns.join(', ')});`);
@@ -310,7 +338,7 @@ export class OpenAccessEngine {
       const insertFields = createdFields.filter((field) => !(field.isPrimary && field.accessType === 'AutoNumber' && !existingNames.has(field.name)));
       const expressions = insertFields.map((field) => {
         if (existingNames.has(field.name)) return this._quoteIdent(field.name);
-        if (field.defaultValue !== undefined && field.defaultValue !== '') return `'${String(field.defaultValue).replace(/'/g, "''")}'`;
+        if (field.defaultValue !== undefined && field.defaultValue !== '') return sqliteDefaultLiteral(field);
         return 'NULL';
       });
       if (insertFields.length) {
@@ -322,8 +350,14 @@ export class OpenAccessEngine {
       this.db.exec(`DROP TABLE ${this._quoteIdent(tableName)};`);
       this.db.exec(`ALTER TABLE ${this._quoteIdent(tempName)} RENAME TO ${this._quoteIdent(tableName)};`);
       this.db.prepare('DELETE FROM _oa_field_meta WHERE table_name IN (?, ?)').run(tableName, tempName);
-      const addMeta = this.db.prepare(`INSERT INTO _oa_field_meta (table_name, field_name, access_type, field_size, required, default_value, validation_rule, description, is_primary) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-      for (const field of createdFields) addMeta.run(tableName, field.name, field.accessType || 'Short Text', field.fieldSize || null, field.required ? 1 : 0, field.defaultValue ?? null, field.validationRule ?? null, field.description ?? null, field.isPrimary ? 1 : 0);
+      const addMeta = this.db.prepare(`INSERT INTO _oa_field_meta (table_name, field_name, access_type, field_size, required, default_value, validation_rule, description, is_primary, indexed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+      for (const field of createdFields) {
+        addMeta.run(tableName, field.name, field.accessType || 'Short Text', field.fieldSize || null, field.required ? 1 : 0, field.defaultValue ?? null, field.validationRule ?? null, field.description ?? null, field.isPrimary ? 1 : 0, field.indexed || 'No');
+        if (field.indexed && field.indexed !== 'No' && !field.isPrimary) {
+          const unique = field.indexed === 'Yes (No Duplicates)' ? 'UNIQUE ' : '';
+          this.db.exec(`CREATE ${unique}INDEX ${this._quoteIdent(`oa_idx_${tableName}_${field.name}`)} ON ${this._quoteIdent(tableName)} (${this._quoteIdent(field.name)})`);
+        }
+      }
       this.db.exec('COMMIT');
     } catch (error) {
       try { this.db.exec('ROLLBACK'); } catch {}
@@ -337,6 +371,11 @@ export class OpenAccessEngine {
     const pragma = this.db.prepare(`PRAGMA table_info(${this._quoteIdent(tableName)})`).all();
     const metaRows = this.db.prepare(`SELECT * FROM _oa_field_meta WHERE table_name = ?`).all(tableName);
     const metaMap = new Map(metaRows.map((m) => [m.field_name, m]));
+    const indexes = new Map();
+    for (const index of this.db.prepare(`PRAGMA index_list(${this._quoteIdent(tableName)})`).all()) {
+      const info = this.db.prepare(`PRAGMA index_info(${this._quoteIdent(index.name)})`).all();
+      if (info.length === 1 && !index.origin?.includes('pk')) indexes.set(info[0].name, index.unique ? 'Yes (No Duplicates)' : 'Yes (Duplicates OK)');
+    }
     return pragma.map((col) => {
       const m = metaMap.get(col.name);
       return {
@@ -348,7 +387,8 @@ export class OpenAccessEngine {
         defaultValue: m?.default_value ?? col.dflt_value ?? '',
         validationRule: m?.validation_rule ?? '',
         description: m?.description ?? '',
-        isPrimary: Boolean(m?.is_primary ?? col.pk)
+        isPrimary: Boolean(m?.is_primary ?? col.pk),
+        indexed: (m?.indexed && m.indexed !== 'No' ? m.indexed : null) || indexes.get(col.name) || 'No'
       };
     });
   }
@@ -367,7 +407,7 @@ export class OpenAccessEngine {
 
   getRows(tableName, limit = 500) {
     this._ensureOpen();
-    const rows = this.db.prepare(`SELECT rowid AS _rowid_, * FROM ${this._quoteIdent(tableName)} LIMIT ?`).all(limit);
+    const rows = this._readAll(`SELECT rowid AS _rowid_, * FROM ${this._quoteIdent(tableName)} LIMIT ?`, limit);
     return rows;
   }
 
@@ -381,7 +421,7 @@ export class OpenAccessEngine {
     const safeLimit = Math.max(1, Math.min(250, Number(limit) || 100));
     const safeOffset = Math.max(0, Number(offset) || 0);
     const total = Number(this.db.prepare(`SELECT COUNT(*) AS total FROM ${quotedTable}`).get().total);
-    const rows = this.db.prepare(`SELECT rowid AS _rowid_, * FROM ${quotedTable}${sort} LIMIT ? OFFSET ?`).all(safeLimit, safeOffset);
+    const rows = this._readAll(`SELECT rowid AS _rowid_, * FROM ${quotedTable}${sort} LIMIT ? OFFSET ?`, safeLimit, safeOffset);
     return { rows, total, limit: safeLimit, offset: safeOffset };
   }
 
@@ -399,16 +439,20 @@ export class OpenAccessEngine {
     const filterParams = needle ? schema.map(() => needle) : [];
     const total = Number(this.db.prepare(`SELECT COUNT(*) AS total FROM ${quotedTable}${whereSql}`).get(...filterParams).total);
     const sortField = schema.find((field) => field.name === sortBy);
+    const primaryField = schema.find((field) => field.isPrimary);
     const sortSql = sortField
       ? ` ORDER BY ${this._quoteIdent(sortField.name)} COLLATE NOCASE ${sortAsc ? 'ASC' : 'DESC'}, rowid ASC`
-      : ' ORDER BY rowid ASC';
-    const rows = this.db.prepare(`SELECT rowid AS _rowid_, * FROM ${quotedTable}${whereSql}${sortSql} LIMIT ? OFFSET ?`)
-      .all(...filterParams, safeLimit, safeOffset);
+      : primaryField
+        ? ` ORDER BY ${this._quoteIdent(primaryField.name)} ASC, rowid ASC`
+        : ' ORDER BY rowid ASC';
+    const rows = this._readAll(`SELECT rowid AS _rowid_, * FROM ${quotedTable}${whereSql}${sortSql} LIMIT ? OFFSET ?`, ...filterParams, safeLimit, safeOffset);
     return { rows, total, limit: safeLimit, offset: safeOffset, sortBy: sortField?.name || '', sortAsc: Boolean(sortAsc), filter: needle };
   }
 
   insertRow(tableName, row) {
     this._ensureOpen();
+    const schema = this.getTableSchema(tableName);
+    assertAccessFieldRulesSync(schema, row, ({ sql, params }) => Boolean(this.db.prepare(`SELECT CASE WHEN (${sql}) THEN 1 ELSE 0 END AS valid`).get(...params).valid));
     const keys = Object.keys(row).filter((k) => k !== '_rowid_');
     if (keys.length === 0) {
       const res = this.db.prepare(`INSERT INTO ${this._quoteIdent(tableName)} DEFAULT VALUES`).run();
@@ -421,10 +465,21 @@ export class OpenAccessEngine {
     return { lastInsertRowid: Number(res.lastInsertRowid) };
   }
 
+  getRecordIndex(tableName, fieldName, value) {
+    this._ensureOpen();
+    const primary = this.getTableSchema(tableName).find((field) => field.isPrimary);
+    if (!primary || primary.name !== fieldName) return null;
+    const result = this.db.prepare(`SELECT COUNT(*) AS recordIndex FROM ${this._quoteIdent(tableName)} WHERE ${this._quoteIdent(fieldName)} < ?`).get(value);
+    return Number(result?.recordIndex ?? 0);
+  }
+
   updateRow(tableName, rowid, patch) {
     this._ensureOpen();
+    const schema = this.getTableSchema(tableName);
     const keys = Object.keys(patch).filter((k) => k !== '_rowid_');
     if (keys.length === 0) return { changes: 0 };
+    const current = this.db.prepare(`SELECT * FROM ${this._quoteIdent(tableName)} WHERE rowid = ?`).get(rowid) || {};
+    assertAccessFieldRulesSync(schema, { ...current, ...patch }, ({ sql, params }) => Boolean(this.db.prepare(`SELECT CASE WHEN (${sql}) THEN 1 ELSE 0 END AS valid`).get(...params).valid), keys);
     const sets = keys.map((k) => `${this._quoteIdent(k)} = ?`).join(', ');
     const vals = [...keys.map((k) => patch[k]), rowid];
     const res = this.db.prepare(`UPDATE ${this._quoteIdent(tableName)} SET ${sets} WHERE rowid = ?`).run(...vals);
@@ -443,11 +498,13 @@ export class OpenAccessEngine {
     const isRead = /^(SELECT|PRAGMA|WITH|EXPLAIN)\b/i.test(trimmed);
     if (isRead) {
       const rows = [];
-      const iterator = this.db.prepare(trimmed).iterate(...params);
+      const statement = this.db.prepare(trimmed);
+      statement.setReadBigInts(true);
+      const iterator = statement.iterate(...params);
       let truncated = false;
       for (const row of iterator) {
         if (rows.length === 250) { truncated = true; break; }
-        rows.push(row);
+        rows.push(this._normalizeReadRow(row));
       }
       const columns = rows.length > 0 ? Object.keys(rows[0]) : [];
       return { kind: 'rows', columns, rows, truncated };
@@ -507,16 +564,16 @@ export class OpenAccessEngine {
     return { ok: check.integrity_check === 'ok', detail: check.integrity_check };
   }
 
-  backupDatabase(destPath) {
+  async backupDatabase(destPath) {
     this._ensureOpen();
     fs.mkdirSync(path.dirname(destPath), { recursive: true });
-    fs.copyFileSync(this.dbPath, destPath);
+    await sqliteBackup(this.db, destPath);
     return { backupPath: destPath, sizeBytes: fs.statSync(destPath).size };
   }
 
   exportCsv(tableName) {
     this._ensureOpen();
-    const rows = this.db.prepare(`SELECT * FROM ${this._quoteIdent(tableName)}`).all();
+    const rows = this._readAll(`SELECT * FROM ${this._quoteIdent(tableName)}`);
     const cols = rows.length ? Object.keys(rows[0]) : this.getTableSchema(tableName).map((field) => field.name);
     return serializeCsv(cols, rows);
   }
@@ -552,7 +609,7 @@ export class OpenAccessEngine {
 
   exportJson(tableName) {
     this._ensureOpen();
-    const rows = this.db.prepare(`SELECT * FROM ${this._quoteIdent(tableName)}`).all();
+    const rows = this._readAll(`SELECT * FROM ${this._quoteIdent(tableName)}`);
     return JSON.stringify(rows, null, 2);
   }
 
@@ -587,7 +644,7 @@ export class OpenAccessEngine {
 
   exportExcel(tableName) {
     this._ensureOpen();
-    const rows = this.db.prepare(`SELECT * FROM ${this._quoteIdent(tableName)}`).all();
+    const rows = this._readAll(`SELECT * FROM ${this._quoteIdent(tableName)}`);
     const ws = XLSX.utils.json_to_sheet(rows);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, tableName.slice(0, 31));
@@ -647,26 +704,39 @@ export class OpenAccessEngine {
     };
     const usedTables = new Set(existing);
     const plans = payload.tables.map((source) => {
+      const unsupportedColumn = (source.columns || []).find((column) => [9, 11, 17, 101, 102, 103, 104, 105, 106, 107, 108, 109].includes(Number(column.daoType)));
+      if (unsupportedColumn) return { sourceName: source.name, skippedReason: `Field “${unsupportedColumn.name}” uses an Access binary or complex type (DAO ${unsupportedColumn.daoType}) that this importer cannot preserve safely.` };
       const tableName = uniqueName(source.name, usedTables);
       const usedColumns = new Set();
       const columns = (source.columns || []).map((column, index) => ({
         name: uniqueName(column.name, usedColumns),
-        accessType: typeFor(column.adoType),
+        accessType: column.isAutoNumber ? 'AutoNumber' : typeFor(column.adoType),
         fieldSize: Number(column.size) > 0 && Number(column.size) < 32768 ? Number(column.size) : null,
+        isPrimary: Boolean(column.isPrimary),
+        required: Boolean(column.required),
+        defaultValue: column.defaultValue || '',
+        validationRule: column.validationRule || '',
         sourceName: column.name,
         index
       }));
-      if (columns.length === 0) return null;
+      if (columns.length === 0) return { sourceName: source.name, skippedReason: 'The table has no importable fields.' };
       return { sourceName: source.name, tableName, columns, rows: source.rows || [] };
     }).filter(Boolean);
+    const skippedTables = plans.filter((plan) => plan.skippedReason).map(({ sourceName, skippedReason }) => ({ sourceName, reason: skippedReason }));
+    const usablePlans = plans.filter((plan) => !plan.skippedReason);
+    const importedTableNames = new Map(usablePlans.map((plan) => [String(plan.sourceName).toLocaleLowerCase('en-US'), plan.tableName]));
+    const importedFieldNames = new Map(usablePlans.map((plan) => [String(plan.sourceName).toLocaleLowerCase('en-US'), new Map(plan.columns.map((column) => [String(column.sourceName).toLocaleLowerCase('en-US'), column.name]))]));
 
     const existingQueries = new Set(this.listObjects().filter((object) => object.kind === 'query').map((object) => object.name.toLowerCase()));
     const queries = [];
+    const relationships = [];
+    const skippedRelationships = [];
+    const relationshipWarnings = [];
     this.db.exec('BEGIN IMMEDIATE');
     try {
       let inserted = 0;
-      for (const plan of plans) {
-        this.createTable(plan.tableName, plan.columns.map(({ name, accessType, fieldSize }) => ({ name, accessType, fieldSize })));
+      for (const plan of usablePlans) {
+        this.createTable(plan.tableName, plan.columns.map(({ name, accessType, fieldSize, isPrimary, required, defaultValue, validationRule }) => ({ name, accessType, fieldSize, isPrimary, required, defaultValue, validationRule })));
         const insert = this.db.prepare(`INSERT INTO ${this._quoteIdent(plan.tableName)} (${plan.columns.map((column) => this._quoteIdent(column.name)).join(', ')}) VALUES (${plan.columns.map(() => '?').join(', ')})`);
         for (const values of plan.rows) {
           insert.run(...plan.columns.map((column) => values[column.index] ?? null));
@@ -684,8 +754,27 @@ export class OpenAccessEngine {
         }, 'Imported');
         queries.push({ sourceName: source.name, name, queryType: Number(source.queryType) || 0 });
       }
+      for (const relation of payload.relationships || []) {
+        const childName = String(relation.fromTable || '');
+        const parentName = String(relation.toTable || '');
+        const childTable = importedTableNames.get(childName.toLocaleLowerCase('en-US'));
+        const parentTable = importedTableNames.get(parentName.toLocaleLowerCase('en-US'));
+        const childFields = Array.isArray(relation.fromFields) ? relation.fromFields : [relation.fromField].filter(Boolean);
+        const parentFields = Array.isArray(relation.toFields) ? relation.toFields : [relation.toField].filter(Boolean);
+        if (!childTable || !parentTable) { skippedRelationships.push({ sourceName: relation.name, reason: 'One or both related tables were not imported (for example, a linked or system table).' }); continue; }
+        if (childFields.length !== 1 || parentFields.length !== 1) { skippedRelationships.push({ sourceName: relation.name, reason: 'Composite relationships are retained in the import summary but cannot yet be recreated by this importer.' }); continue; }
+        const childField = importedFieldNames.get(childName.toLocaleLowerCase('en-US'))?.get(String(childFields[0]).toLocaleLowerCase('en-US'));
+        const parentField = importedFieldNames.get(parentName.toLocaleLowerCase('en-US'))?.get(String(parentFields[0]).toLocaleLowerCase('en-US'));
+        if (!childField || !parentField) { skippedRelationships.push({ sourceName: relation.name, reason: 'A related field was not found after imported field names were normalized.' }); continue; }
+        // SQLite stores the imported join definition as OpenAccess metadata; this
+        // engine does not retrofit native constraints onto existing tables.
+        this.addRelationship(childTable, childField, parentTable, parentField, false);
+        relationships.push({ sourceName: relation.name, fromTable: childTable, fromField: childField, toTable: parentTable, toField: parentField, enforceRi: false, native: false });
+        if (relation.enforceRi) relationshipWarnings.push(`Relationship “${relation.name || `${childName} → ${parentName}`}” was imported for query joins, but SQLite referential integrity was not enabled.`);
+        if (relation.cascadeUpdates || relation.cascadeDeletes) relationshipWarnings.push(`Cascade actions on “${relation.name || `${childName} → ${parentName}`}” were not preserved in the SQLite metadata copy.`);
+      }
       this.db.exec('COMMIT');
-      return { provider: payload.provider || 'Microsoft Access Database Engine', tables: plans.map(({ sourceName, tableName, rows }) => ({ sourceName, tableName, rows: rows.length })), queries, warnings: payload.warnings || [], inserted };
+      return { provider: payload.provider || 'Microsoft Access Database Engine', tables: usablePlans.map(({ sourceName, tableName, rows }) => ({ sourceName, tableName, rows: rows.length })), queries, relationships, skippedTables, skippedRelationships, warnings: [...(payload.warnings || []), ...relationshipWarnings], inserted };
     } catch (error) {
       this.db.exec('ROLLBACK');
       throw error;

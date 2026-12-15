@@ -1,6 +1,6 @@
 {
   "name": "openaccess-studio",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "description": "OpenAccess Studio - Independent desktop database application with Microsoft Access database support",
   "author": "Captain Samay <samay@example.com>",
   "homepage": "https://github.com/CaptainSamay-coder/openaccess-studio",
@@ -36,9 +36,18 @@
       "access-engine/target/access-engine.jar",
       "!**/*.map"
     ],
+    "asarUnpack": [
+      "electron/**/*.ps1"
+    ],
     "extraResources": [
-      { "from": "access-engine/target/access-engine.jar", "to": "access-engine.jar" },
-      { "from": "build/java-runtime", "to": "java-runtime" }
+      {
+        "from": "access-engine/target/access-engine.jar",
+        "to": "access-engine.jar"
+      },
+      {
+        "from": "build/java-runtime",
+        "to": "java-runtime"
+      }
     ],
     "win": {
       "target": "nsis",

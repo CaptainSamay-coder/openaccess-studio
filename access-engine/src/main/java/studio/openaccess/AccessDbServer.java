@@ -4,6 +4,9 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import io.github.spannm.jackcess.Relationship;
+import io.github.spannm.jackcess.query.Query;
+import net.ucanaccess.jdbc.UcanaccessConnection;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
@@ -21,11 +24,13 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /** Line-oriented JDBC bridge. Each request and response is one JSON object. */
 public final class AccessDbServer {
   private static final Gson JSON = new GsonBuilder().serializeNulls().create();
+  private static final int QUERY_PREVIEW_LIMIT = 250;
   private Connection connection;
 
   public static void main(String[] args) throws Exception {
@@ -62,8 +67,13 @@ public final class AccessDbServer {
     if (connection == null || connection.isClosed()) throw new IllegalStateException("No Access database is open.");
     if (op.equals("tables")) return tables();
     if (op.equals("schema")) return schema(request.get("table").getAsString());
+    if (op.equals("relationships")) return relationships();
+    if (op.equals("nativeQueries")) return nativeQueries();
     if (op.equals("page")) return page(request);
+    if (op.equals("insertRow")) return insertRow(request);
     if (op.equals("insertBatch")) return insertBatch(request);
+    if (op.equals("recordIndex")) return recordIndex(request);
+    if (op.equals("mutateKeylessRow")) return mutateKeylessRow(request);
     if (op.equals("sql")) return runSql(request.get("sql").getAsString(), request.has("params") ? JSON.fromJson(request.get("params"), List.class) : List.of());
     throw new IllegalArgumentException("Unknown Access database operation: " + op);
   }
@@ -85,6 +95,15 @@ public final class AccessDbServer {
     DatabaseMetaData meta = connection.getMetaData();
     Map<String, Boolean> primary = new LinkedHashMap<>();
     try (ResultSet rows = meta.getPrimaryKeys(null, null, table)) { while (rows.next()) primary.put(rows.getString("COLUMN_NAME"), true); }
+    Map<String, String> indexes = new LinkedHashMap<>();
+    try (ResultSet rows = meta.getIndexInfo(null, null, table, false, false)) {
+      while (rows.next()) {
+        String column = rows.getString("COLUMN_NAME");
+        if (column == null || rows.getShort("TYPE") == DatabaseMetaData.tableIndexStatistic) continue;
+        String value = rows.getBoolean("NON_UNIQUE") ? "Yes (Duplicates OK)" : "Yes (No Duplicates)";
+        indexes.merge(column, value, (oldValue, newValue) -> oldValue.equals("Yes (No Duplicates)") || newValue.equals("Yes (No Duplicates)") ? "Yes (No Duplicates)" : "Yes (Duplicates OK)");
+      }
+    }
     List<Map<String, Object>> fields = new ArrayList<>();
     try (ResultSet rows = meta.getColumns(null, null, table, "%")) {
       while (rows.next()) {
@@ -98,18 +117,62 @@ public final class AccessDbServer {
         field.put("defaultValue", rows.getString("COLUMN_DEF") == null ? "" : rows.getString("COLUMN_DEF"));
         field.put("validationRule", ""); field.put("description", "");
         field.put("isPrimary", primary.containsKey(name));
+        field.put("indexed", indexes.getOrDefault(name, "No"));
         fields.add(field);
       }
     }
     return fields;
   }
 
+  /** Reads Access's persisted relationship objects, including links without RI enforcement. */
+  private List<Map<String, Object>> relationships() throws Exception {
+    if (!(connection instanceof UcanaccessConnection)) throw new IllegalStateException("The active Access driver does not expose native relationship metadata.");
+    List<Map<String, Object>> values = new ArrayList<>();
+    for (Relationship relationship : ((UcanaccessConnection) connection).getDbIO().getRelationships()) {
+      Map<String, Object> row = new LinkedHashMap<>();
+      // Jackcess stores the primary/parent table as from and the related/child table as to.
+      row.put("name", relationship.getName() == null ? "" : relationship.getName());
+      row.put("from_table", relationship.getToTable().getName());
+      row.put("from_fields", relationship.getToColumns().stream().map(column -> column.getName()).toArray(String[]::new));
+      row.put("to_table", relationship.getFromTable().getName());
+      row.put("to_fields", relationship.getFromColumns().stream().map(column -> column.getName()).toArray(String[]::new));
+      row.put("enforce_ri", relationship.hasReferentialIntegrity());
+      row.put("cascade_updates", relationship.cascadeUpdates());
+      row.put("cascade_deletes", relationship.cascadeDeletes());
+      row.put("cascade_null_on_delete", relationship.cascadeNullOnDelete());
+      row.put("one_to_one", relationship.isOneToOne());
+      row.put("source", "access");
+      values.add(row);
+    }
+    return values;
+  }
+
+  /** Reads saved Access QueryDefs through Jackcess without converting or editing them. */
+  private List<Map<String, Object>> nativeQueries() throws Exception {
+    if (!(connection instanceof UcanaccessConnection)) return List.of();
+    List<Map<String, Object>> values = new ArrayList<>();
+    for (Query query : ((UcanaccessConnection) connection).getDbIO().getQueries()) {
+      String name = query.getName();
+      if (query.isHidden() || name == null || name.startsWith("~") || name.regionMatches(true, 0, "MSys", 0, 4)) continue;
+      Map<String, Object> row = new LinkedHashMap<>();
+      row.put("name", name);
+      row.put("sql", query.toSQLString());
+      row.put("queryType", query.getType().name());
+      row.put("objectId", query.getObjectId());
+      values.add(row);
+    }
+    return values;
+  }
+
   private String accessType(int type, String name) {
     if (name != null && name.toUpperCase().contains("COUNTER")) return "AutoNumber";
+    if (name != null && name.equalsIgnoreCase("BIGINT")) return "Large Number";
+    if (name != null && name.equalsIgnoreCase("CURRENCY")) return "Currency";
     switch (type) {
       case java.sql.Types.BOOLEAN: case java.sql.Types.BIT: return "Yes/No";
       case java.sql.Types.DATE: case java.sql.Types.TIMESTAMP: return "Date/Time";
-      case java.sql.Types.INTEGER: case java.sql.Types.BIGINT: return "Number";
+      case java.sql.Types.TINYINT: case java.sql.Types.SMALLINT: case java.sql.Types.INTEGER: return "Number";
+      case java.sql.Types.BIGINT: return "Large Number";
       case java.sql.Types.DECIMAL: case java.sql.Types.NUMERIC: return "Currency";
       case java.sql.Types.DOUBLE: case java.sql.Types.FLOAT: case java.sql.Types.REAL: return "Number";
       case java.sql.Types.CLOB: case java.sql.Types.LONGVARCHAR: return "Long Text";
@@ -127,17 +190,17 @@ public final class AccessDbServer {
         List<String> columns = new ArrayList<>();
         for (int i = 1; i <= meta.getColumnCount(); i++) columns.add(meta.getColumnLabel(i));
         List<Map<String, Object>> values = new ArrayList<>();
-        while (result.next() && values.size() < 100000) {
+        while (values.size() <= QUERY_PREVIEW_LIMIT && result.next()) {
           Map<String, Object> row = new LinkedHashMap<>();
           for (int i = 1; i <= meta.getColumnCount(); i++) {
-            Object value = result.getObject(i);
-            if (value instanceof byte[]) value = Base64.getEncoder().encodeToString((byte[]) value);
-            else if (value instanceof java.sql.Timestamp || value instanceof java.sql.Date) value = value.toString();
+            Object value = jsonValue(result, meta, i);
             row.put(columns.get(i - 1), value);
           }
           values.add(row);
         }
-        return Map.of("kind", "rows", "columns", columns, "rows", values);
+        boolean truncated = values.size() > QUERY_PREVIEW_LIMIT;
+        if (truncated) values.remove(values.size() - 1);
+        return Map.of("kind", "rows", "columns", columns, "rows", values, "truncated", truncated);
       }
     }
   }
@@ -161,9 +224,7 @@ public final class AccessDbServer {
         while (values.size() < limit && result.next()) {
           Map<String, Object> row = new LinkedHashMap<>();
           for (int i = 1; i <= meta.getColumnCount(); i++) {
-            Object value = result.getObject(i);
-            if (value instanceof byte[]) value = Base64.getEncoder().encodeToString((byte[]) value);
-            else if (value instanceof java.sql.Timestamp || value instanceof java.sql.Date) value = value.toString();
+            Object value = jsonValue(result, meta, i);
             row.put(columns.get(i - 1), value);
           }
           values.add(row);
@@ -171,6 +232,21 @@ public final class AccessDbServer {
         return Map.of("kind", "rows", "columns", columns, "rows", values, "total", total);
       }
     }
+  }
+
+  private Object jsonValue(ResultSet result, ResultSetMetaData meta, int column) throws Exception {
+    if (meta.getColumnType(column) == java.sql.Types.BIGINT) {
+      String exact = result.getString(column);
+      if (result.wasNull()) return null;
+      java.math.BigInteger integer = new java.math.BigInteger(exact);
+      java.math.BigInteger maxSafe = java.math.BigInteger.valueOf(9007199254740991L);
+      if (integer.abs().compareTo(maxSafe) <= 0) return integer.longValue();
+      return exact;
+    }
+    Object value = result.getObject(column);
+    if (value instanceof byte[]) return Base64.getEncoder().encodeToString((byte[]) value);
+    if (value instanceof java.sql.Timestamp || value instanceof java.sql.Date) return value.toString();
+    return value;
   }
 
   private Object insertBatch(JsonObject request) throws Exception {
@@ -201,6 +277,122 @@ public final class AccessDbServer {
       }
     } catch (Exception error) {
       connection.rollback();
+      throw error;
+    } finally {
+      connection.setAutoCommit(autoCommit);
+    }
+  }
+
+  private Object insertRow(JsonObject request) throws Exception {
+    String table = quoteIdentifier(request.get("table").getAsString());
+    List<String> columns = request.has("columns") ? JSON.fromJson(request.get("columns"), List.class) : List.of();
+    List<Object> values = request.has("values") ? JSON.fromJson(request.get("values"), List.class) : List.of();
+    if (columns == null || values == null || columns.size() != values.size()) throw new IllegalArgumentException("The record fields and values do not match.");
+    StringBuilder sql = new StringBuilder("INSERT INTO ").append(table);
+    if (columns.isEmpty()) sql.append(" DEFAULT VALUES");
+    else {
+      sql.append(" (");
+      for (int i = 0; i < columns.size(); i++) { if (i > 0) sql.append(','); sql.append(quoteIdentifier(columns.get(i))); }
+      sql.append(") VALUES (");
+      for (int i = 0; i < columns.size(); i++) { if (i > 0) sql.append(','); sql.append('?'); }
+      sql.append(')');
+    }
+    Object generatedKey = null;
+    PreparedStatement insert;
+    try { insert = connection.prepareStatement(sql.toString(), Statement.RETURN_GENERATED_KEYS); }
+    catch (java.sql.SQLFeatureNotSupportedException unsupported) { insert = connection.prepareStatement(sql.toString()); }
+    try (PreparedStatement statement = insert) {
+      for (int i = 0; i < values.size(); i++) statement.setObject(i + 1, values.get(i));
+      statement.executeUpdate();
+      try (ResultSet keys = statement.getGeneratedKeys()) { if (keys != null && keys.next()) generatedKey = keys.getObject(1); }
+      catch (java.sql.SQLException ignored) { /* Insert already succeeded; use an explicitly supplied key if present. */ }
+    }
+    if (request.has("primaryValue") && !request.get("primaryValue").isJsonNull()) generatedKey = JSON.fromJson(request.get("primaryValue"), Object.class);
+    Map<String, Object> result = new LinkedHashMap<>();
+    result.put("lastInsertRowid", generatedKey);
+    return result;
+  }
+
+  private Object recordIndex(JsonObject request) throws Exception {
+    String tableName = request.get("table").getAsString();
+    String fieldName = request.get("field").getAsString();
+    String table = quoteIdentifier(tableName);
+    String field = quoteIdentifier(fieldName);
+    Object value = JSON.fromJson(request.get("value"), Object.class);
+    try (PreparedStatement statement = connection.prepareStatement("SELECT COUNT(*) FROM " + table + " WHERE " + field + " < ?")) {
+      statement.setObject(1, value);
+      try (ResultSet result = statement.executeQuery()) { result.next(); return result.getLong(1); }
+    }
+  }
+
+  /** Update or delete a keyless row only when its complete original value snapshot identifies exactly one row. */
+  private Object mutateKeylessRow(JsonObject request) throws Exception {
+    String table = quoteIdentifier(request.get("table").getAsString());
+    String action = request.get("action").getAsString();
+    if (!action.equals("update") && !action.equals("delete")) throw new IllegalArgumentException("Unsupported keyless-row operation.");
+    JsonObject original = request.getAsJsonObject("originalRow");
+    if (original == null) throw new IllegalArgumentException("The original row snapshot is missing. Reload the row and try again.");
+
+    DatabaseMetaData meta = connection.getMetaData();
+    List<String> predicates = new ArrayList<>();
+    List<Object> values = new ArrayList<>();
+    try (ResultSet columns = meta.getColumns(null, null, request.get("table").getAsString(), "%")) {
+      while (columns.next()) {
+        String column = columns.getString("COLUMN_NAME");
+        if (!original.has(column) || column.equalsIgnoreCase("_rowid_")) continue;
+        int type = columns.getInt("DATA_TYPE");
+        String typeName = columns.getString("TYPE_NAME");
+        boolean binary = type == java.sql.Types.BINARY || type == java.sql.Types.VARBINARY || type == java.sql.Types.LONGVARBINARY || type == java.sql.Types.BLOB
+            || (typeName != null && typeName.toUpperCase(Locale.ROOT).matches(".*(BINARY|IMAGE|OLE).*"));
+        // Binary and OLE values cannot be compared through JDBC, so they stay out of the predicate.
+        // The uniqueness check below still fails closed when only such fields would tell two rows apart.
+        if (binary) continue;
+        Object value = JSON.fromJson(original.get(column), Object.class);
+        if (value == null) predicates.add(quoteIdentifier(column) + " IS NULL");
+        else { predicates.add(quoteIdentifier(column) + "=?"); values.add(value); }
+      }
+    }
+    if (predicates.isEmpty()) throw new IllegalArgumentException("No comparable fields were found in " + table + ". Add a primary key, or a text, number, or date field, before editing or deleting this row.");
+    String where = String.join(" AND ", predicates);
+    boolean autoCommit = connection.getAutoCommit();
+    try {
+      connection.setAutoCommit(false);
+      int matches;
+      try (PreparedStatement count = connection.prepareStatement("SELECT COUNT(*) FROM " + table + " WHERE " + where)) {
+        for (int i = 0; i < values.size(); i++) count.setObject(i + 1, values.get(i));
+        try (ResultSet result = count.executeQuery()) { result.next(); matches = result.getInt(1); }
+      }
+      if (matches != 1) throw new IllegalStateException(matches == 0
+        ? "This keyless record changed or is no longer present. Refresh the datasheet and retry."
+        : "This row is indistinguishable from " + (matches - 1) + " other record(s). Add a primary key before editing or deleting it.");
+
+      String sql;
+      List<Object> parameters = new ArrayList<>();
+      if (action.equals("delete")) sql = "DELETE FROM " + table + " WHERE " + where;
+      else {
+        JsonObject patch = request.getAsJsonObject("patch");
+        if (patch == null || patch.size() == 0) { connection.rollback(); return Map.of("changes", 0); }
+        List<String> assignments = new ArrayList<>();
+        for (Map.Entry<String, com.google.gson.JsonElement> entry : patch.entrySet()) {
+          String column = entry.getKey();
+          if (column.equalsIgnoreCase("_rowid_")) continue;
+          assignments.add(quoteIdentifier(column) + "=?");
+          parameters.add(JSON.fromJson(entry.getValue(), Object.class));
+        }
+        if (assignments.isEmpty()) { connection.rollback(); return Map.of("changes", 0); }
+        sql = "UPDATE " + table + " SET " + String.join(",", assignments) + " WHERE " + where;
+      }
+      parameters.addAll(values);
+      int changes;
+      try (PreparedStatement statement = connection.prepareStatement(sql)) {
+        for (int i = 0; i < parameters.size(); i++) statement.setObject(i + 1, parameters.get(i));
+        changes = statement.executeUpdate();
+      }
+      if (changes != 1) throw new IllegalStateException("The row changed while the operation was running. No data was saved; refresh and retry.");
+      connection.commit();
+      return Map.of("changes", changes);
+    } catch (Exception error) {
+      try { connection.rollback(); } catch (Exception rollbackFailure) { error.addSuppressed(rollbackFailure); }
       throw error;
     } finally {
       connection.setAutoCommit(autoCommit);

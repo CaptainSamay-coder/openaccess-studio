@@ -16,17 +16,22 @@ function criterionOperand(value) {
   return `'${trimmed.replaceAll("'", "''")}'`;
 }
 
-export function buildQuerySql({ tables = [], columns = [], relationships = [] } = {}) {
+export function buildQuerySql({ tables = [], columns = [], relationships = [], joinTypes = {} } = {}) {
   const selectedTables = [...new Set(tables.filter((name) => typeof name === 'string' && name.trim()))];
   if (!selectedTables.length) throw new Error('Add at least one table to the query.');
 
-  const shown = columns.filter((column) => column.show !== false && column.table && column.field);
-  const projection = shown.length
-    ? shown.map((column) => {
+  const totalFunctions = { SUM: 'SUM', COUNT: 'COUNT', AVERAGE: 'AVG', MIN: 'MIN', MAX: 'MAX' };
+  const hasTotals = columns.some((column) => column.total);
+  const projectedColumns = columns.filter((column) => column.show !== false && column.table && column.field && column.total !== 'WHERE');
+  if (hasTotals && !projectedColumns.length) throw new Error('Select at least one output field for a Totals query.');
+  const projection = projectedColumns.length
+    ? projectedColumns.map((column) => {
       const expression = `${quoteIdentifier(column.table)}.${quoteIdentifier(column.field)}`;
-      if (selectedTables.length === 1) return expression;
-      const alias = `${column.table}.${column.field}`;
-      return `${expression} AS ${quoteIdentifier(alias)}`;
+      const aggregate = totalFunctions[String(column.total || '').toUpperCase()];
+      const value = aggregate ? `${aggregate}(${expression})` : expression;
+      if (selectedTables.length === 1 && !aggregate) return value;
+      const alias = `${aggregate ? `${column.total} of ` : ''}${column.table}.${column.field}`;
+      return `${value} AS ${quoteIdentifier(alias)}`;
     }).join(', ')
     : '*';
 
@@ -39,10 +44,14 @@ export function buildQuerySql({ tables = [], columns = [], relationships = [] } 
     );
     if (relation) {
       const leftTable = relation.from_table;
-      const leftField = relation.from_field;
       const rightTable = relation.to_table;
-      const rightField = relation.to_field;
-      from += ` INNER JOIN ${quoteIdentifier(table)} ON ${quoteIdentifier(leftTable)}.${quoteIdentifier(leftField)} = ${quoteIdentifier(rightTable)}.${quoteIdentifier(rightField)}`;
+      const leftFields = relation.from_fields || [relation.from_field];
+      const rightFields = relation.to_fields || [relation.to_field];
+      if (leftFields.length !== rightFields.length || !leftFields.length) throw new Error(`Relationship between ${leftTable} and ${rightTable} has mismatched fields.`);
+      const joinConditions = leftFields.map((field, index) => `${quoteIdentifier(leftTable)}.${quoteIdentifier(field)} = ${quoteIdentifier(rightTable)}.${quoteIdentifier(rightFields[index])}`);
+      const requestedType = String(joinTypes[table] || 'INNER').toUpperCase();
+      const joinType = ['INNER', 'LEFT', 'RIGHT'].includes(requestedType) ? requestedType : 'INNER';
+      from += ` ${joinType} JOIN ${quoteIdentifier(table)} ON ${joinConditions.join(' AND ')}`;
     } else {
       from += ` INNER JOIN ${quoteIdentifier(table)} ON 1 = 1`;
     }
@@ -50,8 +59,11 @@ export function buildQuerySql({ tables = [], columns = [], relationships = [] } 
   }
 
   const conditions = [];
+  const havingConditions = [];
   for (const column of columns) {
-    const field = `${quoteIdentifier(column.table)}.${quoteIdentifier(column.field)}`;
+    const fieldName = `${quoteIdentifier(column.table)}.${quoteIdentifier(column.field)}`;
+    const aggregate = hasTotals ? totalFunctions[String(column.total || '').toUpperCase()] : '';
+    const field = aggregate ? `${aggregate}(${fieldName})` : fieldName;
     const criterion = String(column.criteria ?? '').trim();
     const orCriterion = String(column.orCriteria ?? '').trim();
     const parts = [criterion, orCriterion].filter(Boolean).map((value) => {
@@ -63,13 +75,20 @@ export function buildQuerySql({ tables = [], columns = [], relationships = [] } 
       if (!operand) throw new Error(`Enter a value after ${operator} for ${column.field}.`);
       return `${field} ${operator} ${operand}`;
     });
-    if (parts.length === 1) conditions.push(parts[0]);
-    if (parts.length === 2) conditions.push(`(${parts[0]} OR ${parts[1]})`);
+    const destination = hasTotals && totalFunctions[String(column.total || '').toUpperCase()] ? havingConditions : conditions;
+    if (parts.length === 1) destination.push(parts[0]);
+    if (parts.length === 2) destination.push(`(${parts[0]} OR ${parts[1]})`);
   }
 
+  const groupBy = hasTotals ? columns.filter((column) => column.total === 'GROUP BY' && column.field)
+    .map((column) => `${quoteIdentifier(column.table)}.${quoteIdentifier(column.field)}`) : [];
   const order = columns.filter((column) => column.sort === 'Ascending' || column.sort === 'Descending')
-    .map((column) => `${quoteIdentifier(column.table)}.${quoteIdentifier(column.field)} ${column.sort === 'Ascending' ? 'ASC' : 'DESC'}`);
-  return `SELECT ${projection} FROM ${from}${conditions.length ? ` WHERE ${conditions.join(' AND ')}` : ''}${order.length ? ` ORDER BY ${order.join(', ')}` : ''};`;
+    .map((column) => {
+      const expression = `${quoteIdentifier(column.table)}.${quoteIdentifier(column.field)}`;
+      const aggregate = totalFunctions[String(column.total || '').toUpperCase()];
+      return `${aggregate ? `${aggregate}(${expression})` : expression} ${column.sort === 'Ascending' ? 'ASC' : 'DESC'}`;
+    });
+  return `SELECT ${projection} FROM ${from}${conditions.length ? ` WHERE ${conditions.join(' AND ')}` : ''}${groupBy.length ? ` GROUP BY ${groupBy.join(', ')}` : ''}${havingConditions.length ? ` HAVING ${havingConditions.join(' AND ')}` : ''}${order.length ? ` ORDER BY ${order.join(', ')}` : ''};`;
 }
 
 export function createQueryDesignRows(tableSchemas, definition = {}) {
@@ -85,7 +104,8 @@ export function createQueryDesignRows(tableSchemas, definition = {}) {
       show: prior?.show ?? (savedRows.length ? false : oldSelected.size ? isLegacySelected : selectedTables.length === 1),
       sort: prior?.sort || (definition.table === table && definition.sortBy === field.name ? 'Ascending' : ''),
       criteria: prior?.criteria || (definition.table === table && !savedRows.length ? legacyFieldCriterion(definition.criteria, field.name) : ''),
-      orCriteria: prior?.orCriteria || ''
+      orCriteria: prior?.orCriteria || '',
+      total: prior?.total || ''
     };
   }));
 }

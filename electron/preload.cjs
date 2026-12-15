@@ -21,10 +21,11 @@ contextBridge.exposeInMainWorld('openAccess', {
   renameTable: (o, n) => ipcRenderer.invoke('db:renameTable', o, n),
   getRows: (n, l) => ipcRenderer.invoke('db:getRows', n, l),
   getDatasheetPage: (n, l, o, s, a, f) => ipcRenderer.invoke('db:getDatasheetPage', n, l, o, s, a, f),
+  getRecordIndex: (n, field, value) => ipcRenderer.invoke('db:getRecordIndex', n, field, value),
   getReportPage: (n, l, o, s) => ipcRenderer.invoke('db:getReportPage', n, l, o, s),
   insertRow: (n, r) => ipcRenderer.invoke('db:insertRow', n, r),
-  updateRow: (n, id, p) => ipcRenderer.invoke('db:updateRow', n, id, p),
-  deleteRow: (n, id) => ipcRenderer.invoke('db:deleteRow', n, id),
+  updateRow: (n, id, p, original) => ipcRenderer.invoke('db:updateRow', n, id, p, original),
+  deleteRow: (n, id, original) => ipcRenderer.invoke('db:deleteRow', n, id, original),
   runSql: (s, p) => ipcRenderer.invoke('db:runSql', s, p),
   saveObject: (k, n, d, g) => ipcRenderer.invoke('db:saveObject', k, n, d, g),
   listObjects: () => ipcRenderer.invoke('db:listObjects'),
@@ -41,6 +42,7 @@ contextBridge.exposeInMainWorld('openAccess', {
   listReviews: () => ipcRenderer.invoke('db:listReviews'),
   compactAndRepair: () => ipcRenderer.invoke('db:compact'),
   backupDatabase: () => ipcRenderer.invoke('db:backup'),
+  shareDatabase: (method) => ipcRenderer.invoke('db:share', method),
   exportCsv: (t) => ipcRenderer.invoke('db:exportCsv', t),
   importCsv: (t) => ipcRenderer.invoke('db:importCsv', t),
   exportJson: (t) => ipcRenderer.invoke('db:exportJson', t),
@@ -48,5 +50,6 @@ contextBridge.exposeInMainWorld('openAccess', {
   exportPdf: (n) => ipcRenderer.invoke('db:exportPdf', n),
   exportExcel: (t) => ipcRenderer.invoke('db:exportExcel', t),
   importExcel: (t) => ipcRenderer.invoke('db:importExcel', t),
-  importAccessDatabase: () => ipcRenderer.invoke('db:importAccess')
+  importAccessDatabase: () => ipcRenderer.invoke('db:importAccess'),
+  saveDatabaseDocumentation: (html, name) => ipcRenderer.invoke('db:saveDocumentation', html, name)
 });

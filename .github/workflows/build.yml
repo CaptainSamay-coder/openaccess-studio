@@ -17,6 +17,7 @@ on:
 env:
   VITE_SUPABASE_URL: https://rpdlylmqwomsbysvucow.supabase.co
   VITE_SUPABASE_PUBLISHABLE_KEY: sb_publishable_ugGhznHPyyr9URNDHKC13Q_2EQA8X2V
+  VITE_VIP_THEME_PIN_SHA256: ${{ secrets.VITE_VIP_THEME_PIN_SHA256 }}
 
 jobs:
   build-linux:
@@ -35,6 +36,7 @@ jobs:
       - run: npm ci
       - run: npm run build:access-engine
       - run: npm run build
+      - run: npm test
       - run: npx electron-builder --linux --publish never
       - uses: actions/upload-artifact@v4
         with:
@@ -79,6 +81,7 @@ jobs:
       - run: npm ci
       - run: npm run build:access-engine
       - run: npm run build
+      - run: npm test
       - run: npm run build:win
       - name: Publish Windows installer to the GitHub Release
         env:

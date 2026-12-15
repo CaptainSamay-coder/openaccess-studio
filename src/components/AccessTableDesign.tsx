@@ -62,6 +62,7 @@ export const AccessTableDesign = React.memo(function AccessTableDesign({ tableNa
               <th style={{ width: 34, textAlign: 'center' }}>PK</th>
               <th>Field Name</th>
               <th>Data Type</th>
+              <th>Indexed</th>
               <th>Description</th>
               <th style={{ width: 44 }}></th>
             </tr>
@@ -82,6 +83,7 @@ export const AccessTableDesign = React.memo(function AccessTableDesign({ tableNa
                     {ACCESS_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
                   </select>
                 </td>
+                <td><select aria-label={`Index setting for ${f.name}`} value={f.indexed || 'No'} disabled={!!f.isPrimary} onChange={(e) => setFields((arr) => arr.map((x, i) => (i === idx ? { ...x, indexed: e.target.value as FieldDef['indexed'] } : x)))}><option>No</option><option>Yes (Duplicates OK)</option><option>Yes (No Duplicates)</option></select></td>
                 <td><input value={f.description ?? ''} onChange={(e) => setFields((arr) => arr.map((x, i) => (i === idx ? { ...x, description: e.target.value } : x)))} /></td>
                 <td><button className="btn-sec" onClick={() => setFields((arr) => arr.filter((_, i) => i !== idx))}>×</button></td>
               </tr>

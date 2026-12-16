@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Latest Releases & Downloads
+    url: https://github.com/CaptainSamay-coder/openaccess-studio/releases/latest
+    about: Download the latest Windows or Linux release of OpenAccess Studio.

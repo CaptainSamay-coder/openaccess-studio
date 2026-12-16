@@ -1,0 +1,30 @@
+name: Feature Request
+description: Suggest a new feature or improvement for OpenAccess Studio
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Have an idea to make OpenAccess Studio more useful for students, educators, or everyday database workflows? Share it below!
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does this solve?
+      description: Describe the workflow or assignment requirement that is currently difficult or missing.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe how you would like this feature to work.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Additional Context
+      description: Add any screenshots, examples, or references to help explain your request.
+    validations:
+      required: false

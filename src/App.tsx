@@ -838,7 +838,7 @@ export default function App() {
         {ribbonTab === 'Help' && (
           <>
             <button className="ribbon-btn" disabled={!dbInfo} onClick={() => setReviewModal(true)}><Star size={16} />Leave Review</button>
-            <button className="ribbon-btn" onClick={() => setStatusMsg(`OpenAccess Studio v${appVersion || '—'} · Created by Captain Samay`)}><HelpCircle size={16} />About</button>
+            <button className="ribbon-btn" onClick={() => setStatusMsg(`OpenAccess Studio v${appVersion || '—'} · Created by Samay Ghosh`)}><HelpCircle size={16} />About</button>
             <RibbonGroup label="Updates">
               <button className="ribbon-btn" disabled={updateState.status === 'checking' || updateState.status === 'downloading'} onClick={() => void handleCheckForUpdates()}><RefreshCw size={16} />Check for Updates</button>
               {updateState.status === 'downloaded' && <button className="ribbon-btn" onClick={async () => {
@@ -1133,7 +1133,7 @@ export default function App() {
 
       <footer className="statusbar">
         <span>{statusMsg}</span>
-        <span>Created by Captain Samay · {dbInfo ? `${dbInfo.tables.length} tables · ${(dbInfo.sizeBytes / 1024).toFixed(1)} KB` : 'No database'}</span>
+        <span>Created by Samay Ghosh · {dbInfo ? `${dbInfo.tables.length} tables · ${(dbInfo.sizeBytes / 1024).toFixed(1)} KB` : 'No database'}</span>
       </footer>
 
       {nameModal && (

@@ -10,7 +10,7 @@ import { AccessTableDesign } from './components/AccessTableDesign';
 import { AccessQueryDesigner } from './components/AccessQueryDesigner';
 import { DatabaseDocumenterDialog } from './components/DatabaseDocumenterDialog';
 import { RelationshipDesigner } from './components/RelationshipDesigner';
-import { verifyVipThemePin } from './services/themeGate.mjs';
+import { hasVipThemeUnlock, rememberVipThemeUnlock, verifyVipThemePin } from './services/themeGate.mjs';
 import { isSupabaseConfigured, loadCloudAdminReviews, loadCloudAdminUsers, requestCloudPasswordReset, resendCloudConfirmation, signInCloud, signUpCloud, submitCloudReview, updateCloudPassword, type CloudReview } from './services/supabase';
 
 const BASE_RIBBON_TABS = ['File', 'Home', 'Create', 'External Data', 'Database Tools', 'Help', 'Admin'] as const;
@@ -119,9 +119,10 @@ function normalizedFormRecord(draft: Record<string, any>, schema: FieldDef[], fi
 export default function App() {
   const [theme, setTheme] = useState<AppTheme>(() => {
     const saved = localStorage.getItem('oa_theme');
+    if (saved === 'vip-aurora' && hasVipThemeUnlock()) return saved;
     return saved === 'light' || saved === 'dark' || saved === 'aviation' || saved === 'six-seven' || saved === 'studio' ? saved : 'aviation';
   });
-  const [vipThemeUnlocked, setVipThemeUnlocked] = useState(false);
+  const [vipThemeUnlocked, setVipThemeUnlocked] = useState(() => hasVipThemeUnlock());
   const [vipThemeDialogOpen, setVipThemeDialogOpen] = useState(false);
   const [vipBehindScenesOpen, setVipBehindScenesOpen] = useState(false);
   const [vipThemePassphrase, setVipThemePassphrase] = useState('');
@@ -187,6 +188,7 @@ export default function App() {
         setVipThemeError('That PIN did not unlock the VIP theme.');
         return;
       }
+      rememberVipThemeUnlock();
       setVipThemeUnlocked(true);
       setTheme('vip-aurora');
       setVipThemeDialogOpen(false);
